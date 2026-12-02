@@ -1,5 +1,142 @@
 # 更新日志
 
+## 2026-12-02：修正抽样分级的真实数值范围
+
+- 分级读取时遍历所有记录以获取有限数值的真实最小值和最大值；等间距按完整范围计算，分位数使用抽样断点并覆盖真实最大值。空值和 NaN、无穷大不参与统计；抽样位置全部无效时保留一个有效值供计算。
+- 影响模块：`src/arcgis_agent/symbology.py`、`tests/test_symbology.py`。
+- 验证：`scripts/test.ps1` 离线测试 519 项通过，覆盖未抽中的极值、无效数值、空抽样位置和分级计划。
+- 限制：分位数中间断点仍是系统抽样近似值，抽样偏差和重复断点仍需人工检查；尚未在真实 ArcPy 环境验证渲染结果或地图制图规范符合性。
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+## 2026-12-02：修复属性连接字段的假阳性验收
+
+- `join_table` 比较连接前后的字段清单，仅将新增字段作为连接证据，避免把目标原有的同名字段误报为连接成功；成功时新增 `joined_output_fields` 映射以说明字段重命名。
+- 无法确认新增字段时，明确报错并保留输出副本供检查；同步说明字段存在仍不能证明行匹配及属性值正确。
+- 影响模块：`src/arcgis_agent/analysis_tools.py`、`tests/test_analysis_tools.py`、`docs/tools.md`。
+- 验证：`scripts/test.ps1` 离线测试 515 项通过，覆盖原有同名字段、数字后缀冲突和真实输出字段映射的替身调用。
+- 限制：真实 ArcPy `JoinField` 与不同数据源字段命名方式本轮未实测；超出已识别命名模式时可能保守报错，连接行匹配与值正确性仍须人工验证。
+
+## 2026-12-02：修复分析参数精度与零基准值
+
+- 栅格像元大小、搜索半径和等值线参数转换为普通十进制文本时保留输入数值，不再固定四舍五入到小数点后 10 位；合法的零基准值现在传入 ArcPy，不再被错误拒绝。
+- 影响模块：`src/arcgis_agent/analysis_tools.py`、`tests/test_analysis_tools.py`。
+- 验证：`scripts/test.ps1` 离线测试 512 项通过，覆盖微小数值、负数、零、非有限值及等值线零基准调用。
+- 限制：ArcPy 原生扩展仍无法在本环境加载，因此尚未实测 Pro 对极小普通十进制参数的接受情况或验证 GIS 业务结果。
+
+## 2026-12-02：提醒核对显式地图范围与图层位置
+
+- 用户指定出图范围时，若它与所有可读取图层外包范围均不相交，在 `cartography_review` 中提示复核；图层范围缺失或无效时单独提示检查不完整。
+- 影响模块：`src/arcgis_agent/cartography.py`、`tests/test_cartography.py`、`docs/tools.md`。
+- 验证：`scripts/test.ps1` 离线测试 510 项通过，覆盖范围相交、仅边界接触、完全分离和图层范围未知。
+- 限制：此检查仅比较外包范围，不读取几何或验证像素；ArcGIS 布局相机可能调整实际显示范围，不能据此断定最终地图一定为空；未进行真实 ArcPy 成图验证。
+
+## 2026-12-02：防止无效范围和副标题造成错误验收暗示
+
+- `verify_dataset` 的范围断言现在拒绝缺失、非有限或最小坐标大于最大坐标的数据范围；单点等零宽高但有序的范围仍可正常核验。
+- 无论是否填写副标题，出图结果都提示核实数据来源、日期和编制信息，不再把任意副标题视作来源信息已核验。
+- 影响模块：`src/arcgis_agent/gis_tools.py`、`src/arcgis_agent/cartography.py`、`docs/tools.md` 及相应测试。
+- 验证：`scripts/test.ps1` 离线测试 508 项通过，覆盖无效范围、单点范围和任意副标题。
+- 限制：断言只检查范围数值与用户提供范围之间的关系，不验证坐标系是否适用或空间业务正确；未完成真实 ArcPy 出图验证。
+
+## 2026-12-02：修复 PowerShell 启动器中文输出乱码
+
+- `scripts/agent.ps1` 调用 Python 时临时将其标准流编码设为当前控制台输出编码，运行结束后恢复原有环境变量，避免 Python 与 PowerShell 使用不同 Windows 代码页导致 JSON 中的中文乱码。
+- 影响模块：`scripts/agent.ps1`、`tests/test_terminal_output.py`。
+- 验证：`scripts/test.ps1` 离线测试 506 项通过；Windows PowerShell 7 子进程测试覆盖原先指定 GBK、控制台使用 UTF-8 的情形；真实 `doctor` 的中文错误提示已可读。
+- 限制：未逐一验证所有旧版 PowerShell 和非 UTF-8 控制台组合；此修复不解决 ArcPy 原生访问冲突。
+
+## 2026-12-02：修正 ArcPy doctor 未知状态与原生崩溃提示
+
+- ArcPy 探测失败或缺少版本、产品信息时，`doctor` 分别以 `null` 表示未知，不再误报版本不匹配或未授权；整体检查仍失败。
+- worker 遇到 Windows 访问冲突退出码 `0xC0000005` 时给出明确但不推测根因的提示。
+- 影响模块：`src/arcgis_agent/cli.py`、`src/arcgis_agent/runtime.py`、`tests/test_foundation.py`、`README.md`。
+- 验证：`scripts/test.ps1` 离线测试 505 项通过；真实 `scripts/agent.ps1 doctor` 返回 `ok=false`、两个未知状态和访问冲突提示。直接运行 Pro Python 的 `-X faulthandler` 在加载 `arcgisscripting` 原生扩展时同样发生访问冲突。
+- 限制：访问冲突根因尚未确定，不能据此断定许可证缺失或安装损坏；真实 ArcPy 业务与制图测试未执行。
+
+## 2026-12-02：补充比例尺与指北针复核提示
+
+- 生成地图含比例尺或指北针时，分别提醒人工检查比例尺的单位、数值和适用范围，以及指北针方向、关联图幅和北方向类型。
+- 影响模块：`src/arcgis_agent/cartography.py`、`tests/test_cartography.py`。
+- 验证：`scripts/test.ps1` 离线测试 501 项通过，覆盖上述提示。
+- 限制：提示不执行比例尺准确性或方向自动验证；在线检索未返回可读取资料，尚未核实具体制图标准或真实出图效果。
+
+## 2026-12-02：防止 CSV 导出覆盖或留下不完整成果
+
+- CSV 导出改为先独占创建临时文件，完整写入后再以禁止覆盖的方式发布；读取失败仅清理自身临时文件，并发出现同名目标时保留已有文件。
+- 将无覆盖文件发布逻辑提取为 `output_files.py`，与布局工程及图片导出共用。
+- 影响模块：`src/arcgis_agent/gis_tools.py`、`src/arcgis_agent/output_files.py`、`src/arcgis_agent/cartography.py`、`tests/test_advanced_tools.py`。
+- 验证：`scripts/test.ps1` 离线测试 500 项通过，覆盖完整 CSV、读取失败、同名并发写入和已有文件拒绝覆盖。
+- 限制：实际 ArcPy 游标导出本轮未测试；进程被强制终止可能留下临时文件，非 Windows 文件系统须支持同卷硬链接。
+
+## 2026-12-02：提高表格坐标导入的可追溯性
+
+- `import_table_points` 遇到含糊的 X/Y 坐标列时要求显式指定已核实的 WKID，拒绝把同一列同时当作 X 和 Y；WGS 84（4326）坐标超出经纬度范围的行会跳过并计数。
+- 经明确经纬度列默认假定 4326 时，结果通过 `wkid_assumed` 标识假定，并提示人工核对真实坐标系和位置；更新工具描述、技能及文档。
+- 影响模块：`src/arcgis_agent/gis_tools.py`、`src/arcgis_agent/catalog.py`、`src/arcgis_agent/skills/csv_points_to_density_map.json`、`tests/test_ingestion.py`、`docs/tools.md`、`README.md`。
+- 验证：`scripts/test.ps1` 离线测试 496 项通过，覆盖含糊列名、坐标范围、坏行计数和坐标系假定标记。
+- 限制：范围检查仅适用于 WKID 4326，不能识别范围内的经纬度颠倒、错误基准或偏移坐标；本轮未在真实 ArcPy 下验证导入。
+
+## 2026-12-02：修复数据验收跳过断言却报告通过
+
+- `verify_dataset` 对栅格或工作空间收到记录数上下限时，逐项报告不适用并返回 `passed=false`；没有提供业务断言时也不再把单纯读取记录数当作验收通过。
+- 拒绝 `min_count` 大于 `max_count` 的矛盾范围，并更新工具描述与文档。
+- 影响模块：`src/arcgis_agent/gis_tools.py`、`src/arcgis_agent/catalog.py`、`docs/tools.md`、`tests/test_advanced_tools.py`。
+- 验证：`scripts/test.ps1` 离线测试 493 项通过，覆盖多种栅格类型、工作空间、缺少断言和正常要素计数。
+- 限制：离线测试使用 ArcPy 替身；本轮未能在 ArcGIS Pro 实际运行数据验收，已执行断言通过也不等于所有业务质量均已核验。
+
+## 2026-12-02：修正坐标统一叠合技能的双输入处理
+
+- 坐标统一叠合技能现在分别检查并按需投影两个矢量输入，示例叠合使用两次投影的真实输出；已在目标坐标系的输入可跳过投影并使用原路径。
+- 明确 WKID 断言只能验证输出坐标系，还需人工复核输入、空间范围和业务结果。
+- 影响模块：`src/arcgis_agent/skills/coordinate_unify_overlay.json`、`docs/skills.md`、`tests/test_skills.py`。
+- 验证：`scripts/test.ps1` 离线测试 489 项通过，覆盖两输入投影和叠合依赖。
+- 限制：技能为模型可调整的流程建议，离线测试不证明真实投影参数、地理变换或叠合业务结果正确；本轮未进行 ArcPy 实测。
+
+## 2026-12-02：修正栅格参数单位和通用插值成图流程
+
+- 区分水平距离、栅格值单位、垂直换算系数和 IDW 幂指数，修正模型提示、工具参数描述和用户文档，避免将等值间隔误写成坐标系水平单位。
+- 通用插值成图技能改为展示插值表面和等值线，不再对任意数值表面默认生成山体阴影；只有高程数据且单位适用时才考虑地形分析。
+- 影响模块：`src/arcgis_agent/catalog.py`、`src/arcgis_agent/prompts/system.md`、`src/arcgis_agent/skills/interpolation_surface_map.json`、`README.md`、`docs/tools.md`、`docs/skills.md` 及相关测试。
+- 验证：`scripts/test.ps1` 离线测试 488 项通过，包含技能步骤和模型提示契约检查。
+- 限制：ArcPy 环境仍未验证真实工具调用或成图效果；插值方法、单位适用性和业务成果仍需人工核验。
+
+## 2026-12-02：防止并发出图覆盖或误删已有成果
+
+- 出图工程和导出文件的发布改为禁止覆盖的原子操作；清理失败任务时只清理自身临时文件，不再删除可能由其他进程新建的目标文件。临时文件使用完整随机标识。
+- 影响模块：`src/arcgis_agent/cartography.py`、`tests/test_cartography.py`。
+- 验证：`scripts/test.ps1` 离线测试覆盖并发创建目标、失败清理与正常发布；真实 ArcPy 出图本轮未验证。
+- 限制：非 Windows 平台使用同文件系统硬链接发布，不支持硬链接的文件系统会拒绝发布；中断时可能遗留临时文件。
+
+## 2026-12-02：完善出图范围诊断和制图信息真实性
+
+- 自动出图范围为空、无效或宽高为零时，在创建工程前给出明确诊断；显式提供范围时不再依赖数据自身的范围，但仍强制图层坐标系统一。
+- 修改制图系统提示和工具文档，纠正显式范围不能绕过坐标系不一致、投影单位并非一定是米的说明；禁止编造来源、年份及单位，禁止把预设色板或导出成功当作制图规范符合性证明，并要求报告人工复核提示。
+- 影响模块：`src/arcgis_agent/cartography.py`、`src/arcgis_agent/prompts/system.md`、`docs/tools.md`、`tests/test_cartography.py`、`tests/test_system_prompt.py`。
+- 验证：`scripts/test.ps1` 离线测试 483 项通过；真实 ArcPy 出图本轮未验证，上一轮 doctor 导入 ArcPy 时退出。
+- 限制：制图规范在线检索仍未返回可读取结果；系统提示和自动检查无法证明最终地图符合特定标准。
+
+## 2026-12-02：改进布局边界与制图复核提示
+
+- 修复 STANDARD、REPORT、POSTER 版式不放图例时，指北针和比例尺超出纸张或图幅的问题；生成布局结果新增制图复核提示，提醒检查来源、图例、投影、遮挡和公开发布要求。
+- 影响模块：`src/arcgis_agent/cartography.py`、`tests/test_cartography.py`、`README.md`。
+- 验证：`scripts/test.ps1` 离线测试 480 项通过；`scripts/agent.ps1 doctor` 的 ArcPy worker 导入时退出码为 3221225477，未能验证 ArcGIS Pro 许可或真实出图。
+- 限制：联网检索未返回可读取结果，未核实具体标准；提示不能替代人工制图质量与适用法规审查。
+
 ## 0.2.1 - 2026-11-09
 
 - 修复 ArcGIS Pro 3.5.2 布局导出崩溃，以及更新提示未正确识别已安装版本的问题。

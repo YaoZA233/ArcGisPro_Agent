@@ -7,6 +7,8 @@ import math
 import uuid
 from pathlib import Path
 
+from .output_files import publish_new_file
+
 
 def check_dataset(arcpy, dataset):
     if not arcpy.Exists(dataset):
@@ -139,6 +141,33 @@ def _file_output(folder, name, extension):
     return str(path)
 
 
+def _export_table_csv(arcpy, folder, output_name, dataset, names, where):
+    """Write a complete CSV before exposing its declared name."""
+    import csv
+
+    target = Path(_file_output(folder, output_name, ".csv"))
+    staged = target.with_name(f"{target.stem}.{uuid.uuid4().hex}.tmp")
+    owned = False
+    try:
+        with staged.open("x", newline="", encoding="utf-8-sig") as handle:
+            owned = True
+            writer = csv.writer(handle)
+            writer.writerow(names)
+            written = 0
+            with arcpy.da.SearchCursor(dataset, names, where_clause=where) as cursor:
+                for row in cursor:
+                    writer.writerow(["" if value is None else
+                                     (value.isoformat() if hasattr(value, "isoformat") else value)
+                                     for value in row])
+                    written += 1
+        publish_new_file(staged, target)
+        return {"output": str(target), "count": written, "fields": names, "source": [dataset],
+                "source_modified": False, "messages": arcpy.GetMessages()[-4000:]}
+    finally:
+        if owned:
+            staged.unlink(missing_ok=True)
+
+
 def _referenced_fields(expression):
     import re
     return sorted(set(re.findall(r"!([^!]+)!", expression)))
@@ -192,8 +221,13 @@ def _verify_dataset(arcpy, args, dataset, desc):
         if not passed:
             failures.append(item)
 
+    assertions = ("min_count", "max_count", "fields", "non_null_fields", "unique_fields", "wkid", "extent_within")
+    if not any(key in args for key in assertions):
+        record("assertions_requested", False, actual="未提供验收断言；读取数据不等于业务验收")
+
     count = None
-    if desc.dataType not in ("RasterDataset", "RasterBand", "MosaicDataset", "Workspace"):
+    if desc.dataType not in ("RasterDataset", "RasterBand", "MosaicDataset", "MosaicLayer",
+                             "ImageServerLayerDataset", "RasterLayer", "Workspace"):
         count = int(arcpy.management.GetCount(dataset)[0])
         record("count_readable", True, actual=count)
         if "min_count" in args or "max_count" in args:
@@ -206,6 +240,10 @@ def _verify_dataset(arcpy, args, dataset, desc):
                 record("max_count", False, expected=args["max_count"], actual=count)
             elif "max_count" in args:
                 record("max_count", True, expected=args["max_count"], actual=count)
+    else:
+        for key in ("min_count", "max_count"):
+            if key in args:
+                record(key, False, expected=args[key], actual=f"{desc.dataType} 不支持记录数断言")
     if "fields" in args:
         present = {f.name for f in arcpy.ListFields(dataset)}
         missing = [name for name in args["fields"] if name not in present]
@@ -237,14 +275,17 @@ def _verify_dataset(arcpy, args, dataset, desc):
         record("wkid", actual == args["wkid"], expected=args["wkid"], actual=actual)
     if "extent_within" in args:
         extent = getattr(desc, "extent", None)
-        if extent is None:
-            record("extent_within", False, expected=args["extent_within"], actual="no extent")
+        values = [getattr(extent, key, None) for key in ("XMin", "YMin", "XMax", "YMax")]
+        valid = (all(type(value) in (int, float) and math.isfinite(value) for value in values)
+                 and values[0] <= values[2] and values[1] <= values[3])
+        if not valid:
+            record("extent_within", False, expected=args["extent_within"], actual="数据范围不存在或无效")
         else:
             box = args["extent_within"]
-            inside = (extent.XMin >= box["xmin"] and extent.YMin >= box["ymin"]
-                      and extent.XMax <= box["xmax"] and extent.YMax <= box["ymax"])
+            inside = (values[0] >= box["xmin"] and values[1] >= box["ymin"]
+                      and values[2] <= box["xmax"] and values[3] <= box["ymax"])
             record("extent_within", inside, expected=box,
-                   actual={"xmin": extent.XMin, "ymin": extent.YMin, "xmax": extent.XMax, "ymax": extent.YMax})
+                   actual=dict(zip(("xmin", "ymin", "xmax", "ymax"), values)))
     return {"dataset": dataset, "checks": checks, "check_count": len(checks),
             "passed": not failures, "failures": failures, "source_modified": False,
             "messages": arcpy.GetMessages()[-4000:]}
@@ -266,13 +307,35 @@ def _pick_column(names, explicit, candidates, label):
     raise ValueError(f"Cannot identify the {label} column; pass it explicitly. Available: " + ", ".join(names[:20]))
 
 
+def _point_columns(names, args):
+    lat = _pick_column(names, args.get("lat_field"), LAT_COLUMNS, "latitude")
+    lon = _pick_column(names, args.get("lon_field"), LON_COLUMNS, "longitude")
+    if lat.lower() == lon.lower():
+        raise ValueError("X 和 Y 必须使用不同的坐标列，请检查 lat_field 和 lon_field。")
+    ambiguous = {"x", "y", "xcoord", "ycoord", "x_coord", "y_coord"}
+    if "wkid" not in args and (lat.lower() in ambiguous or lon.lower() in ambiguous):
+        raise ValueError("X/Y 坐标列不能确定坐标系；请先核实并显式提供 wkid。")
+    return lat, lon
+
+
+def _point_xy(x_value, y_value, wkid):
+    try:
+        x, y = float(x_value), float(y_value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    if wkid == 4326 and not (-180 <= x <= 180 and -90 <= y <= 90):
+        return None
+    return x, y
+
+
 def _import_table_points(arcpy, args, folder, desc, dataset):
     fields = [f for f in desc.fields if f.type not in ("OID", "Geometry", "Blob", "Raster")]
     if not fields:
         raise ValueError("Table has no readable attribute fields")
     names = [f.name for f in fields]
-    lat = _pick_column(names, args.get("lat_field"), LAT_COLUMNS, "latitude")
-    lon = _pick_column(names, args.get("lon_field"), LON_COLUMNS, "longitude")
+    lat, lon = _point_columns(names, args)
     sr = arcpy.SpatialReference(args.get("wkid", 4326))
     output = _output(arcpy, folder, args["output_name"])
     gdb, member = str(Path(output).parent), Path(output).name
@@ -284,21 +347,18 @@ def _import_table_points(arcpy, args, folder, desc, dataset):
     with arcpy.da.InsertCursor(output, names + ["SHAPE@XY"]) as writer, \
             arcpy.da.SearchCursor(dataset, names) as reader:
         for row in reader:
-            try:
-                x, y = float(row[lon_index]), float(row[lat_index])
-            except (TypeError, ValueError):
+            xy = _point_xy(row[lon_index], row[lat_index], args.get("wkid", 4326))
+            if xy is None:
                 skipped += 1
                 continue
-            if not (math.isfinite(x) and math.isfinite(y)):
-                skipped += 1
-                continue
-            writer.insertRow(list(row) + [(x, y)])
+            writer.insertRow(list(row) + [xy])
             inserted += 1
     if inserted == 0:
         raise ValueError("No row had usable coordinates; nothing was imported")
     return {"output": output, "count": inserted, "skipped_rows": skipped, "lat_field": lat, "lon_field": lon,
-            "wkid": sr.factoryCode, "source": dataset, "source_modified": False,
-            "messages": arcpy.GetMessages()[-4000:]}
+            "wkid": sr.factoryCode, "wkid_assumed": "wkid" not in args,
+            "coordinate_review": "请核对源数据坐标系、经纬度顺序和实际地理位置；数值范围通过不代表坐标正确。",
+            "source": dataset, "source_modified": False, "messages": arcpy.GetMessages()[-4000:]}
 
 
 def _convert_dataset(arcpy, args, folder, dataset):
@@ -489,20 +549,8 @@ def execute_extended(name, args, folder: Path, arcpy, data_roots=None):
             if not names:
                 raise ValueError("No supported fields found")
             _fields(arcpy, dataset, names)
-            import csv
-            output = _file_output(folder, args["output_name"], ".csv")
-            written = 0
-            with open(output, "w", newline="", encoding="utf-8-sig") as handle:
-                writer = csv.writer(handle)
-                writer.writerow(names)
-                with arcpy.da.SearchCursor(dataset, names, where_clause=where_clause(arcpy, dataset, args.get("filter"))) as cursor:
-                    for row in cursor:
-                        writer.writerow(["" if value is None else
-                                         (value.isoformat() if hasattr(value, "isoformat") else value)
-                                         for value in row])
-                        written += 1
-            return {"output": output, "count": written, "fields": names, "source": [dataset],
-                    "source_modified": False, "messages": arcpy.GetMessages()[-4000:]}
+            where = where_clause(arcpy, dataset, args.get("filter"))
+            return _export_table_csv(arcpy, folder, args["output_name"], dataset, names, where)
         if name == "export_features":
             if not getattr(desc, "shapeType", None):
                 raise ValueError(f"export_features 需要要素数据，{dataset} 是 {desc.dataType}")

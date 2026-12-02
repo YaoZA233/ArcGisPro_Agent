@@ -8,7 +8,7 @@ The user's own project is only ever opened read-only: this module saves nothing 
 """
 from __future__ import annotations
 
-import os
+import math
 import shutil
 import uuid
 from pathlib import Path
@@ -16,6 +16,7 @@ from pathlib import Path
 from .analysis_tools import RASTER_TYPES
 from .catalog import EXPORT_EXTENSIONS, LAYOUT_STYLES, PAGE_SIZES
 from .gis_tools import check_dataset
+from .output_files import publish_new_file as _publish
 from .symbology import apply_label, apply_renderer, plan_style, validate_label_spec
 
 CARTOGRAPHY_TOOLS = frozenset({"build_layout", "export_layout"})
@@ -46,11 +47,7 @@ def _reserve(path):
 
 
 def _staged(path, token):
-    """Writes land on a throwaway sibling and are published with one atomic rename.
-
-    A worker killed mid-call then leaves no file at the declared path, so the same output_name can
-    be retried instead of being blocked forever by the "never overwrite" rule.
-    """
+    """Write to a unique sibling until the result is complete."""
     return path.with_name(f"{path.stem}.{token}{path.suffix}")
 
 
@@ -115,18 +112,23 @@ def _camera_extent(arcpy, arguments, prepared):
         if (reference.name or "").lower() == "unknown" or (not reference.factoryCode and (reference.name or "") == ""):
             raise ValueError(f"{dataset} 的坐标系未知，无法确定出图范围单位；{_sr_advice([(dataset, desc)], '赋予合法坐标系')}。")
         codes[reference.factoryCode or reference.name] = (dataset, reference)
-        box = desc.extent
-        edges[0] = box.XMin if edges[0] is None else min(edges[0], box.XMin)
-        edges[1] = box.YMin if edges[1] is None else min(edges[1], box.YMin)
-        edges[2] = box.XMax if edges[2] is None else max(edges[2], box.XMax)
-        edges[3] = box.YMax if edges[3] is None else max(edges[3], box.YMax)
+        if "extent" not in arguments:
+            box = getattr(desc, "extent", None)
+            values = [getattr(box, key, None) for key in ("XMin", "YMin", "XMax", "YMax")]
+            if (any(type(value) not in (int, float) or not math.isfinite(value) for value in values)
+                    or values[0] > values[2] or values[1] > values[3]):
+                raise ValueError(f"{dataset} 的数据范围无效或为空，无法自动确定出图范围；请检查数据，或显式提供有效 extent。")
+            for index, value in enumerate(values):
+                edges[index] = value if edges[index] is None else (min if index < 2 else max)(edges[index], value)
     if len(codes) > 1:
-        raise ValueError(f"各图层坐标系不一致，无法自动确定出图范围；{_sr_advice(prepared, '统一坐标系')}，或显式提供 extent。")
+        raise ValueError(f"各图层坐标系不一致，无法确定出图范围；{_sr_advice(prepared, '统一坐标系')}。显式 extent 也不能代替统一坐标系。")
     reference = next(iter(code[1] for code in codes.values()))
     if "extent" in arguments:
         box = arguments["extent"]
         _require_degree_box(reference, box)
         return arcpy.Extent(box["xmin"], box["ymin"], box["xmax"], box["ymax"]), reference, "requested"
+    if edges[0] == edges[2] or edges[1] == edges[3]:
+        raise ValueError("图层范围的宽度或高度为零（例如单点或水平线），无法自动确定地图比例尺；请显式提供有宽度和高度的 extent。")
     return arcpy.Extent(*edges), reference, "data_extent"
 
 
@@ -148,6 +150,57 @@ def _layout_metrics(arguments, elements):
         metrics["side_band"] = 0.0
         metrics["bottom_band"] = 0.0
     return style_name, metrics
+
+
+def _requested_extent_notes(arguments, prepared, requested):
+    """Compare only known, ordered bounds; this is not a rendered-content check."""
+    if "extent" not in arguments:
+        return []
+    valid_count, unknown_count, overlaps = 0, 0, 0
+    for _, desc in prepared:
+        try:
+            extent = getattr(desc, "extent", None)
+            values = [getattr(extent, key, None) for key in ("XMin", "YMin", "XMax", "YMax")]
+        except (RuntimeError, ValueError, AttributeError):
+            unknown_count += 1
+            continue
+        if (any(type(value) not in (int, float) or not math.isfinite(value) for value in values)
+                or values[0] > values[2] or values[1] > values[3]):
+            unknown_count += 1
+            continue
+        valid_count += 1
+        if (values[0] <= requested.XMax and values[2] >= requested.XMin
+                and values[1] <= requested.YMax and values[3] >= requested.YMin):
+            overlaps += 1
+    notes = []
+    if valid_count and not overlaps:
+        notes.append("指定范围与所有可读取图层的数据外包范围不相交；请核对范围和坐标系，并检查实际成图。")
+    if unknown_count:
+        notes.append(f"有 {unknown_count} 个图层的数据范围无法读取或无效，无法完整检查指定范围是否覆盖数据。")
+    return notes
+
+
+def _review_notes(arguments, elements, reference, metrics, width):
+    """Flag checks that cannot be established from layout generation alone."""
+    notes = ["请检查图例分类、符号及标注的可读性、遮挡和数据表达是否正确。",
+             "公开发布前请核查适用的地图审核、底图和数据许可要求；本工具不判断合规性。"]
+    notes.append("请核实数据来源、数据日期和编制信息是否完整、准确；可通过副标题提供，本工具不验证其内容。")
+    if "LEGEND" not in elements:
+        notes.append("未放置图例；请确认地图符号是否无需解释。")
+    if not any(item in elements for item in ("SCALE_BAR", "DUAL_SCALE_BAR")):
+        notes.append("未放置比例尺；请根据地图用途决定是否补充。")
+    else:
+        notes.append("请核查比例尺的单位、数值和适用范围；地图投影及范围可能导致比例尺随位置变化。")
+    if "NORTH_ARROW" in elements:
+        notes.append("请核查指北针指向、关联图幅及北方向类型是否符合地图用途。")
+    if reference.type == "Geographic":
+        notes.append("地图使用地理坐标系；请结合区域和用途检查投影与比例尺的适用性。")
+    if metrics.get("type") == "INSET" or (not metrics.get("side_band") and elements and metrics.get("type") == "SIDE_COLUMN"):
+        notes.append("整饰元素位于地图内部，请人工检查是否遮挡重要内容。")
+    band_width = width - 2 * metrics["margin"] - metrics.get("side_band", 0.0)
+    if band_width * 2.3 / max(len(arguments["title"]), 8) < 12.0:
+        notes.append("图名较长，可能超出标题框；请缩短图名或调整页面。")
+    return notes
 
 
 def _add_title(arcpy, layout, text, width, height, band_width, metrics, subtitle=None):
@@ -288,7 +341,7 @@ def _fill_layout(arcpy, project_path, arguments, prepared, extent, reference, wi
             # SIDE_COLUMN (STANDARD, REPORT, POSTER)
             content_bottom = margin
             content_top = height - margin - title_band
-            panel_left = width - side_band + inset if side_band else width - margin - inset
+            panel_left = width - side_band + inset if side_band else width - margin - inset - 24.0
             panel_width = max(12.0, side_band - 2.0 * inset) if side_band else 24.0
             for name in elements:
                 if name == "LEGEND":
@@ -313,7 +366,9 @@ def _fill_layout(arcpy, project_path, arguments, prepared, extent, reference, wi
                   "extent_source": "requested" if "extent" in arguments else "data_extent",
                   "symbology": [plan for _, plan in plans],
                   "labels": list(labels_by_dataset.values()),
-                  "project_modified": False, "next_step": "用 export_layout 传入本 project 路径与 layout 名称导出图片"}
+                  "project_modified": False, "cartography_review": _review_notes(arguments, elements, reference, metrics, width),
+                  "next_step": "用 export_layout 传入本 project 路径与 layout 名称导出图片，并在交付前人工检查版面"}
+        result["cartography_review"].extend(_requested_extent_notes(arguments, prepared, extent))
         if "subtitle" in arguments:
             result["subtitle"] = arguments["subtitle"]
         return result
@@ -358,20 +413,17 @@ def _build_layout(arcpy, arguments, folder):
     layout_style, metrics = _layout_metrics(arguments, elements)
     width, height = _page(arguments)
     # Everything that can be refused happens before the template is copied, so a rejected call leaves no stray project.
-    staged = _staged(_reserve(project_path), uuid.uuid4().hex[:8])
-    shutil.copy2(template, staged)
-    result, published = None, False
+    staged = _staged(_reserve(project_path), uuid.uuid4().hex)
+    result = None
     try:
+        shutil.copy2(template, staged)
         result = _fill_layout(arcpy, staged, arguments, prepared, extent, reference, width, height,
                               elements, plans, label_plans, metrics)
         result["layout_style"] = layout_style
-        os.replace(staged, project_path)
-        published = True
+        _publish(staged, project_path)
         result["project"] = str(project_path)
     finally:
-        if not published:
-            staged.unlink(missing_ok=True)
-            project_path.unlink(missing_ok=True)
+        staged.unlink(missing_ok=True)
     return result
 
 
@@ -380,9 +432,8 @@ def _export_layout(arcpy, arguments, folder):
     if source.upper() != "CURRENT" and not Path(source).is_file():
         raise ValueError(f"工程文件不存在：{source}；请提供 .aprx 的绝对路径，或使用任务目录中 build_layout 的输出。")
     output = _target(folder, arguments["output_name"], EXPORT_EXTENSIONS[arguments["format"]])
-    staged = _staged(output, uuid.uuid4().hex[:8])
+    staged = _staged(output, uuid.uuid4().hex)
     project = arcpy.mp.ArcGISProject(source)
-    published = False
     try:
         layouts = project.listLayouts()
         names = ", ".join(item.name for item in layouts) or "（无布局，请先用 build_layout 创建）"
@@ -404,17 +455,14 @@ def _export_layout(arcpy, arguments, folder):
             raise RuntimeError(f"ArcGIS 未按声明路径生成导出文件（实际写到 {path}）；本次未交付。")
         if not staged.is_file() or staged.stat().st_size == 0:
             raise RuntimeError("ArcGIS 未生成导出文件；请检查布局是否包含图幅与可见图层。")
-        os.replace(staged, output)
-        published = True
+        _publish(staged, output)
         return {"output": str(output), "bytes": output.stat().st_size, "format": arguments["format"],
                 "dpi": export_format.resolution, "layout": layout.name,
                 "elements": [element.name for element in layout.listElements()],
                 "project": source, "project_modified": False}
     finally:
         del project
-        if not published:
-            staged.unlink(missing_ok=True)
-            output.unlink(missing_ok=True)
+        staged.unlink(missing_ok=True)
 
 
 def _unwrap_text_symbol_references(layout):

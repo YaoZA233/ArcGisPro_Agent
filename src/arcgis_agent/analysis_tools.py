@@ -5,6 +5,9 @@ several documented forms (arcpy.sa.IDW, percent tolerances, JoinField join types
 """
 from __future__ import annotations
 
+from decimal import Decimal
+import math
+
 from .gis_tools import _copy, _fields, _output, check_dataset, require_extension
 
 ANALYSIS_TOOLS = frozenset({"kernel_density", "interpolate_surface", "zonal_statistics", "extract_by_mask",
@@ -22,10 +25,12 @@ RASTER_TYPES = ("RasterDataset", "RasterBand", "MosaicDataset", "MosaicLayer", "
 
 def _num(value):
     """Plain decimal text: ArcPy refuses exponent notation and unit suffixes for numeric analysis parameters."""
-    text = format(float(value), ".10f").rstrip("0").rstrip(".")
-    if text in ("", "-0"):
-        raise ValueError(f"Value is too small to use as an analysis parameter: {value}")
-    return text
+    if type(value) not in (int, float) or not math.isfinite(value):
+        raise ValueError(f"Analysis parameter must be a finite number: {value}")
+    text = format(Decimal(str(value)), "f")
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "") else text
 
 
 def _require_shape(desc, allowed, label):
@@ -71,6 +76,30 @@ def _finish(arcpy, output, sources, raster=False, **extra):
             result["shape_type"] = arcpy.Describe(output).shapeType
     result["messages"] = arcpy.GetMessages()[-4000:]
     return result
+
+
+def _joined_field_mapping(requested, before, after):
+    """Identify new fields conservatively; existing target fields are not evidence of a join."""
+    previous = {name.casefold() for name in before}
+    available = [name for name in after if name.casefold() not in previous]
+    mapping, used = {}, set()
+    # Match exact additions first so a field such as value_1 cannot be consumed for value.
+    for name in requested:
+        exact = next((item for item in available if item.casefold() == name.casefold()), None)
+        if exact is not None:
+            mapping[name] = exact
+            used.add(exact.casefold())
+    for name in requested:
+        if name in mapping:
+            continue
+        key = name.casefold()
+        match = next((item for item in available if item.casefold() not in used and
+                      ((item.casefold().startswith(key + "_") and item[len(name) + 1:].isdigit())
+                       or item.casefold().endswith("_" + key))), None)
+        if match is not None:
+            mapping[name] = match
+            used.add(match.casefold())
+    return mapping
 
 
 def execute_analysis(name, args, folder, arcpy):
@@ -283,13 +312,16 @@ def execute_analysis(name, args, folder, arcpy):
         _fields(arcpy, args["join_dataset"], args["fields"])
         output = _output(arcpy, folder, args["output_name"])
         _copy(arcpy, dataset, output)
+        before = [field.name for field in arcpy.ListFields(output)]
         arcpy.management.JoinField(output, target.name, args["join_dataset"], remote.name, args["fields"])
-        present = {f.name for f in arcpy.ListFields(output)}
-        joined = [name for name in args["fields"] if any(p == name or p.endswith("_" + name) for p in present)]
-        if len(joined) != len(args["fields"]):
-            missing = [n for n in args["fields"] if n not in joined]
-            raise ValueError(f"连接后副本缺少列 {missing}；任务失败，副本已保留供检查。")
-        return _finish(arcpy, output, sources, joined_fields=joined, target_field=target.name, join_field=remote.name)
+        after = [field.name for field in arcpy.ListFields(output)]
+        mapping = _joined_field_mapping(args["fields"], before, after)
+        if len(mapping) != len(args["fields"]):
+            missing = [name for name in args["fields"] if name not in mapping]
+            raise ValueError(f"无法确认连接新增列 {missing}；任务失败，副本已保留供检查。"
+                             "请检查源字段、输出字段和连接结果。")
+        return _finish(arcpy, output, sources, joined_fields=list(args["fields"]), joined_output_fields=mapping,
+                       target_field=target.name, join_field=remote.name)
 
     if name == "union":
         keys = {}

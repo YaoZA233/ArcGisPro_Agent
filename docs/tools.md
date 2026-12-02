@@ -17,7 +17,7 @@ CLI 使用 `y / n / c`，回车默认拒绝。面板确认卡片展示工具、�
 | `find_datasets` | `keyword?`, `root?`, `limit?` | 在 `[agent] data_roots` 配置的数据根目录内按关键词（不区分大小写，匹配数据集名或所属工作空间名）递归搜索要素、表、栅格，含 `.gdb`/`.gpkg` 成员；默认最多 50 项，上限 500；`root` 只能是配置的根目录或其子目录；未配置数据根目录时返回错误说明；搜索限深 12 层，空结果是合法结论 |
 | `count` | `dataset` | 统计记录数 |
 | `read_rows` | `dataset`, `fields?`, `filter?`, `limit?` | 属性预览，默认 100 行 / 12 字段，最多 500 行 / 32 字段 |
-| `verify_dataset` | `dataset`, `min_count?`, `max_count?`, `fields?`, `non_null_fields?`, `unique_fields?`, `wkid?`, `extent_within?` | 只读结构化验收：逐项核验数量区间、字段存在、空值、唯一性、坐标系与范围，返回 `checks` 明细与整体 `passed`；断言失败时明确列出 `failures` |
+| `verify_dataset` | `dataset`, `min_count?`, `max_count?`, `fields?`, `non_null_fields?`, `unique_fields?`, `wkid?`, `extent_within?` | 只读结构化验收：逐项核验数量区间、字段存在、空值、唯一性、坐标系与范围，返回 `checks` 明细与整体 `passed`；断言失败或不适用时明确列出 `failures`；没有提供断言时不返回通过。栅格和工作空间不支持记录数上下限断言；范围缺失、非有限或最小值大于最大值时范围断言失败；`extent_within` 的坐标应使用数据坐标系单位 |
 | `buffer` | `dataset`, `distance`, `output_name` | 测地线缓冲区 |
 | `copy_features` | `dataset`, `output_name` | 复制要素 |
 | `clip` | `dataset`, `clip_dataset`, `output_name` | 用面要素裁剪 |
@@ -60,9 +60,9 @@ CLI 使用 `y / n / c`，回车默认拒绝。面板确认卡片展示工具、�
 | `define_projection` | `dataset`, `wkid`, `output_name` | 复制后为副本定义坐标系（不改源数据） |
 | `export_table_csv` | `dataset`, `fields?`, `filter?`, `output_name` | 导出任务目录 `<output_name>.csv`（UTF-8 BOM，Excel 可直接打开），支持复合筛选 |
 | `export_features` | `dataset`, `format`, `output_name` | 导出 `GEOJSON`（`<output_name>.geojson`，转 WGS84）或 `SHAPEFILE`（`<output_name>.shp`） |
-| `import_table_points` | `dataset`, `output_name`, `lat_field?`, `lon_field?`, `wkid?` | CSV/Excel 表转点要素类；自动识别经纬度列或显式指定，坏坐标行跳过并计数；默认 WKID 4326；Excel 表需带 `Sheet1$` 之类工作表后缀 |
+| `import_table_points` | `dataset`, `output_name`, `lat_field?`, `lon_field?`, `wkid?` | CSV/Excel 表转点要素类；自动识别经纬度列或显式指定，坏坐标行跳过并计数；X/Y 等含糊的列名须显式指定 `wkid`，其余未指定时假定 WKID 4326 并在 `wkid_assumed` 标明；4326 检查经纬度数值范围；须人工核对实际坐标系和位置；Excel 表需带 `Sheet1$` 之类工作表后缀 |
 | `convert_dataset` | `dataset`, `output_name` | GPKG 等矢量数据复制为 results.gdb 新要素类；KML/KMZ 解包到任务目录地理数据库并返回成员清单，可再用 copy_features 选入 results.gdb |
-| `build_layout` | `title`, `subtitle?`, `layers`, `output_name`, `page_size?`, `orientation?`, `layout_style?`, `elements?`, `extent?`, `styles?`, `labels?` | 复制 Pro 自带空白模板，在任务目录新建出图工程：一个地图 + 一个图幅 + 图名（及可选副标题/制图信息） + 图廓元素，按 `layout_style`（`STANDARD / MAP_FOCUS / BOTTOM_PANEL / REPORT / POSTER / MINIMAL`）进行版式构图，按 `styles`（每条 `{layer, palette, field?, classes?, method?}`）用预设色板符号化、按 `labels`（每条 `{layer, field, size?}`）用 Arcade 标注，保存为 `cartography/<output_name>.aprx`，返回工程路径、布局名、图层名、`page_mm`、`elements`、`spatial_reference`（图层坐标系名与 wkid）、`extent` 与 `extent_source`（`requested` / `data_extent`），以及 `symbology` 段（每个图层实际走的 renderer、色板、分级断点与色值、唯一值类别、`unmatched` 未配到语义色的地类名、`sampled` 是否因超过 20 万值抽样近似）与 `labels` 段（实际生效的标注图层与字段） |
+| `build_layout` | `title`, `subtitle?`, `layers`, `output_name`, `page_size?`, `orientation?`, `layout_style?`, `elements?`, `extent?`, `styles?`, `labels?` | 复制 Pro 自带空白模板，在任务目录新建出图工程：一个地图 + 一个图幅 + 图名（及可选副标题/制图信息） + 图廓元素，按 `layout_style`（`STANDARD / MAP_FOCUS / BOTTOM_PANEL / REPORT / POSTER / MINIMAL`）进行版式构图，按 `styles`（每条 `{layer, palette, field?, classes?, method?}`）用预设色板符号化、按 `labels`（每条 `{layer, field, size?}`）用 Arcade 标注，保存为 `cartography/<output_name>.aprx`，返回工程路径、布局名、图层名、`page_mm`、`elements`、`spatial_reference`（图层坐标系名与 wkid）、`extent` 与 `extent_source`（`requested` / `data_extent`）、`cartography_review` 人工复核提示，以及 `symbology` 段（每个图层实际走的 renderer、色板、分级断点与色值、唯一值类别、`unmatched` 未配到语义色的地类名、`sampled` 是否因超过 20 万值抽样近似）与 `labels` 段（实际生效的标注图层与字段） |
 | `export_layout` | `project`, `layout?`, `format`, `output_name`, `dpi?` | 只读打开 `.aprx` 并把布局导出为 `cartography/<output_name>.<扩展名>`；不保存、不改动工程文件 |
 | `list_skills` | 无 | 列出声明式多步技能包（名称、用途、参数、步骤数、来源）；只读本地 JSON，不访问 GIS 数据 |
 | `read_skill` | `name` | 读取技能包完整步骤模板与注意事项；只读本地 JSON，执行仍须逐个调用工具并单独授权 |
@@ -78,7 +78,7 @@ CLI 使用 `y / n / c`，回车默认拒绝。面板确认卡片展示工具、�
 
 `interpolate_surface`、`kernel_density`、`zonal_statistics`、`extract_by_mask`、`sample_raster_at_points`、`terrain_derivatives`、`contour_lines`、`reclassify`、`hillshade`、`fill`、`flow_direction`、`flow_accumulation` 需要 Spatial Analyst。执行前先在子进程签出扩展，签出失败时整次调用直接失败并说明许可证状态，**不会退回部分结果**。`polygon_to_raster`、`join_table`、`summarize_statistics`、`union`、`erase`、`reshape_geometry`、`resample`、`project_raster` 只需核心地理处理许可（`select_by_location`、`near_analysis`、`create_thiessen_polygons` 亦为核心理由处理，但部分如 Near/泰森需要标准版或更高许可级别）。
 
-`cell_size`、`interval`、`search_radius`、`z_factor`、`power` 为纯数字，使用输入数据的线性单位，不接受单位后缀：地理坐标系（度）数据必须填写很小的度值（如 `0.0005`），填 `300` 会生成越界范围并触发 ArcGIS ERROR 999999。分析子进程统一重置 `extent`、`outputCoordinateSystem`、`cellSize`、`mask`、`snapRaster`，不继承 Pro 会话或上一次工具的设置。
+这些参数为纯数字，不接受单位后缀，但含义不同：`cell_size`、`search_radius` 是水平距离，按工具所用坐标系单位确定；等值线 `interval` 和 `base_value` 使用输入栅格值的单位（如温度或高程单位）；`z_factor` 是垂直值换算系数，`power` 是 IDW 幂指数，二者均不是水平距离。地理坐标系下的水平距离可能使用度（例如 `0.0005`），要结合实际范围检查。地形分析须确认输入确为高程，并检查水平与垂直单位。分析子进程统一重置 `extent`、`outputCoordinateSystem`、`cellSize`、`mask`、`snapRaster`，不继承 Pro 会话或上一次工具的设置。
 
 枚举取值以本机 ArcGIS Pro 3.5.2 实测为准：
 
@@ -86,7 +86,7 @@ CLI 使用 `y / n / c`，回车默认拒绝。面板确认卡片展示工具、�
 - `summarize_statistics.stats[].statistic`：`SUM / MEAN / MIN / MAX / RANGE / STD / COUNT / FIRST / LAST / MEDIAN / VARIANCE / UNIQUE / CONCATENATE / MODE`，其中 `CONCATENATE` 只用于文本字段，其余统计只用于数值字段。
 - `interpolate_surface.method`：`IDW` 配 `power`，`KRIGING` 配 `variogram`（`SPHERICAL / EXPONENTIAL / GAUSSIAN / LINEAR / POWER`），两者互斥由参数校验保证。
 - `reshape_geometry`：`SIMPLIFY` 必须给 `Meters / Kilometers / Feet / Miles` 形式的线性容差（`Percent` 不接受），`MIN_BOUNDING` 必须给 `RECTANGLE_BY_AREA / RECTANGLE_BY_WIDTH / CONVEX_HULL / CIRCLE / ENVELOPE`；`MIN_BOUNDING` 不分组，一次调用返回一个整体外包几何。
-- `join_table` 只提供属性连接，没有“保留全部 / 仅保留匹配”开关（本机 `JoinField` 无该参数），因此始终返回副本的全部记录；请求的远端列不存在时直接失败，不静默跳过。
+- `join_table` 只提供属性连接，没有“保留全部 / 仅保留匹配”开关（本机 `JoinField` 无该参数），因此始终返回副本的全部记录；请求的远端列不存在时直接失败，不静默跳过。工具仅将连接后新增的字段作为连接证据，并在 `joined_output_fields` 报告源字段到输出字段的映射；字段存在不代表行匹配及属性值正确，须另行核验。
 - `union` 要求全部输入为面且坐标系一致，否则在调用 ArcGIS 前拒绝。
 - `select_by_location.overlap_type`：`INTERSECT / WITHIN_A_DISTANCE / WITHIN_A_DISTANCE_GEODESIC / CONTAINS / COMPLETELY_CONTAINS / CONTAINS_CLEMENTINI / WITHIN / COMPLETELY_WITHIN / WITHIN_CLEMENTINI / ARE_IDENTICAL_TO / BOUNDARY_TOUCHES / CROSSED_BY_OUTLINE_OF / HAVE_THEIR_CENTER_IN`（本机 3.5.2 `SelectLayerByLocation` 实测取值）；`WITHIN_A_DISTANCE` 类必须给 `search_distance`，其余关系给了会被拒绝。
 - `reclassify.remap` 区间 `end` 不得小于 `start`；`hillshade.azimuth` 限 0–360、`altitude` 限 0–90；`flow_direction`/`flow_accumulation` 的 `flow_direction_type` 为 `D8 / MFD / DINF`。
@@ -96,10 +96,10 @@ CLI 使用 `y / n / c`，回车默认拒绝。面板确认卡片展示工具、�
 
 出图分两步，各自独立授权：
 
-1. `build_layout` 复制本机安装自带的 `Resources/ArcToolBox/Services/routingservices/data/Blank.aprx`，在 `outputs/cartography/<output_name>.aprx` 新建一个只含一张地图和一个布局的工程，加入 `layers`（1–12 个，须有几何；表格会被拒绝）、图幅、图名（同时作为布局名称，支持通过 `subtitle` 传入副标题）和 `elements` 选中的图廓元素，然后保存这个**新建的**工程。默认 `A4` 横向、`["LEGEND","NORTH_ARROW","SCALE_BAR"]` 和 `STANDARD` 版式；`layout_style` 可选 `STANDARD / MAP_FOCUS / BOTTOM_PANEL / REPORT / POSTER / MINIMAL`，分别对应经典右侧分栏、沉浸大地图悬浮角标、横向综合底部通栏信息栏、正式出版报告、展板海报和北欧极简留白场景。`page_size` 另有 `A3 / A2 / A1 / LETTER / TABLOID`，`orientation` 另有 `PORTRAIT`，`elements` 可传空数组去掉图廓，`SCALE_BAR` 与 `DUAL_SCALE_BAR` 互斥。图例、指北针和比例尺按所选版式自适应放置在页面安全区域内。
+1. `build_layout` 复制本机安装自带的 `Resources/ArcToolBox/Services/routingservices/data/Blank.aprx`，在 `outputs/cartography/<output_name>.aprx` 新建一个只含一张地图和一个布局的工程，加入 `layers`（1–12 个，须有几何；表格会被拒绝）、图幅、图名（同时作为布局名称，支持通过 `subtitle` 传入副标题）和 `elements` 选中的图廓元素，然后保存这个**新建的**工程。默认 `A4` 横向、`["LEGEND","NORTH_ARROW","SCALE_BAR"]` 和 `STANDARD` 版式；`layout_style` 可选 `STANDARD / MAP_FOCUS / BOTTOM_PANEL / REPORT / POSTER / MINIMAL`，分别对应经典右侧分栏、沉浸大地图悬浮角标、横向综合底部通栏信息栏、正式出版报告、展板海报和北欧极简留白场景。`page_size` 另有 `A3 / A2 / A1 / LETTER / TABLOID`，`orientation` 另有 `PORTRAIT`，`elements` 可传空数组去掉图廓，`SCALE_BAR` 与 `DUAL_SCALE_BAR` 互斥。图例、指北针和比例尺按预设位置放置；须人工检查图例溢出、覆盖和视觉效果，不能据此认定符合制图规范。
 2. `export_layout` 用上一步返回的 `project` 与 `layout` 名称（或 `project_info` 读到的布局）导出 `PNG / JPEG / PDF / TIFF / SVG`，`dpi` 限 72–600，默认 300。它**只读打开**工程，从不调用 `save()`，返回里的 `project_modified` 恒为 `false`；真实冒烟用导出前后的文件摘要核验这一点。
 
-`extent` 省略时取全部图层范围的并集；各图层坐标系不一致会在复制模板前拒绝，需先用 `project` 统一坐标系或显式给出 `extent`（`xmax>xmin` 且 `ymax>ymin`，使用图层自身的线性单位）。图层是地理坐标系而 `extent` 给出经度 ±180／纬度 ±90 之外的数值时直接拒绝，因为 `camera.setExtent` 按地图自身的单位读数，米制数值只会导出一张空图。所有可能被拒绝的检查都排在复制模板之前，因此被拒的调用不会残留半成品 `.aprx`、也不会创建 `cartography` 目录；建图或导出中途失败会删除自己创建的文件。`project` 参数在 Pro 工具箱内可用 `CURRENT`，此时同样不保存用户工程。
+`extent` 省略时取全部图层范围的并集；各图层坐标系不一致会在复制模板前拒绝，必须先统一坐标系（矢量可使用 `project`，栅格需在 Pro 中投影），显式 `extent` 也不能绕过此要求。`extent` 须满足 `xmax>xmin` 且 `ymax>ymin`，单位取自地图坐标系。图层是地理坐标系而 `extent` 给出经度 ±180／纬度 ±90 之外的数值时直接拒绝，因为 `camera.setExtent` 按地图自身的单位读数，米制数值只会导出一张空图。显式范围与所有可读取图层的外包范围不相交时，会在 `cartography_review` 中提示；该检查不能证明实际渲染内容是否为空。自动范围无效、为空或并集宽度或高度为零时会在复制模板前拒绝，可在核实数据后显式提供合理范围。范围及样式规划等预检排在复制模板之前，因此被拒的调用不会残留半成品 `.aprx`、也不会创建 `cartography` 目录；建图或导出中途失败会删除自己创建的文件。`project` 参数在 Pro 工具箱内可用 `CURRENT`，此时同样不保存用户工程。
 
 本机 3.5.2 实测被运行时拒绝、因此工具不提供的能力：`georeferenceMapFrame`/`worldFile` 导出选项（任意取值都报 ValueError）、按格式设置色彩模式（PNG 无该属性，TIFF/PNG 只接受枚举真彩色值）。图名与图廓元素用 `arcpy.mp` 原生 API 与 CIM 文本图形实现，样式取 Pro 默认样式库（`ArcGIS 2D` 的 NORTH_ARROW / SCALE_BAR / LEGEND 列表项）。
 

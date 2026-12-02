@@ -210,6 +210,26 @@ class SkillSymbologyTests(unittest.TestCase):
                 self.assertIn("layer", style, name)
                 self.assertIn("palette", style, name)
 
+    def test_general_interpolation_uses_surface_not_hillshade(self):
+        pack = load_skills()["interpolation_surface_map"]
+        steps = pack["steps"]
+        self.assertNotIn("hillshade", [step["tool"] for step in steps])
+        build = next(step for step in steps if step["tool"] == "build_layout")
+        self.assertIn("{{steps.surface.output}}", build["arguments"]["layers"])
+        self.assertIn("{{steps.contours.output}}", build["arguments"]["layers"])
+        interval = next(param for param in pack["params"] if param["name"] == "interval")
+        self.assertIn("值单位", interval["description"])
+
+    def test_coordinate_overlay_unifies_both_inputs_before_intersection(self):
+        steps = load_skills()["coordinate_unify_overlay"]["steps"]
+        projects = [step for step in steps if step["tool"] == "project"]
+        self.assertEqual([step["arguments"]["dataset"] for step in projects],
+                         ["{{params.dataset_a}}", "{{params.dataset_b}}"])
+        overlay = next(step for step in steps if step["tool"] == "intersect")
+        self.assertEqual(overlay["arguments"]["datasets"],
+                         ["{{steps.a_projected.output}}", "{{steps.b_projected.output}}"])
+        self.assertIn("原路径", overlay["note"])
+
     def test_skill_packs_still_pass_the_loader_validation(self):
         # load_skills() 内部对每个包跑 validate_skill；新加的 styles 步骤必须仍合法。
         self.assertTrue(load_skills())

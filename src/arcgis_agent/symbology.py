@@ -207,7 +207,7 @@ def land_use_color(value):
     return PALETTES["LAND_USE"]["fallback"], False
 
 
-def build_classes(values, classes, method):
+def build_classes(values, classes, method, *, extrema=None):
     """把数值列表变成分级上界。返回的 bounds 长度恒等于 classes。
 
     末级强制等于最大值：等间距的浮点累加可能差最后一个小数位，那样最大的那个要素
@@ -215,7 +215,7 @@ def build_classes(values, classes, method):
     """
     if not values:
         raise ValueError("该字段没有有效数值，无法分级；请先用 describe 与 read_rows 检查字段内容。")
-    low, high = min(values), max(values)
+    low, high = extrema if extrema is not None else (min(values), max(values))
     if high == low:
         raise ValueError(f"该字段取值全部相同（{low:g}），无法分级；请换一个有区分度的字段，"
                          f"或改用 BASE 色板出示意图。")
@@ -231,26 +231,36 @@ def build_classes(values, classes, method):
     return {"minimum": low, "maximum": high, "bounds": bounds}
 
 
-def collect_values(arcpy, dataset, field, cap=VALUE_CAP):
-    """读字段数值。超过 cap 时按固定步长系统抽样，并把「抽过样」如实回报出去。
+def collect_values(arcpy, dataset, field, cap=VALUE_CAP, *, stats=None):
+    """读取有限数值；抽样时仍遍历全部记录，供调用方获取完整数据的极值。
 
-    抽样必须显式回报：分位数断点在抽样下只是近似值，模型和用户都需要知道这一点，
-    否则会以为分级是精确的。
+    抽样的分位数断点仅为近似值；返回的 total 是记录总数，包含空值。
     """
     total = int(arcpy.management.GetCount(dataset)[0])
+    sampled = total > cap
+    stride = math.ceil(total / cap) if sampled else 1
     values = []
-    if total <= cap:
-        with arcpy.da.SearchCursor(dataset, [field]) as cursor:
-            for row in cursor:
-                if row[0] is not None:
-                    values.append(float(row[0]))
-        return values, False, total
-    stride = math.ceil(total / cap)
+    low = high = first_valid = None
     with arcpy.da.SearchCursor(dataset, [field]) as cursor:
         for index, row in enumerate(cursor):
-            if index % stride == 0 and row[0] is not None:
-                values.append(float(row[0]))
-    return values, True, total
+            if row[0] is None:
+                continue
+            value = float(row[0])
+            if not math.isfinite(value):
+                continue
+            if first_valid is None:
+                first_valid = value
+                low = high = value
+            else:
+                low, high = min(low, value), max(high, value)
+            if index % stride == 0:
+                values.append(value)
+    # 抽样位置恰好全为空时，保留一个真实值供分位数计算。
+    if not values and first_valid is not None:
+        values.append(first_valid)
+    if stats is not None:
+        stats["extrema"] = (low, high) if first_valid is not None else None
+    return values, sampled, total
 
 
 def collect_categories(arcpy, dataset, field, limit=MAX_UNIQUE_VALUES):
@@ -547,8 +557,9 @@ def plan_style(arcpy, style, dataset, desc):
     if kind == "CLASS_BREAKS":
         classes = style.get("classes", 5)
         method = style.get("method", "EQUAL_INTERVAL")
-        values, sampled, total = collect_values(arcpy, dataset, style["field"])
-        result = build_classes(values, classes, method)
+        stats = {}
+        values, sampled, total = collect_values(arcpy, dataset, style["field"], stats=stats)
+        result = build_classes(values, classes, method, extrema=stats["extrema"])
         plan.update({"field": style["field"], "method": method, "classes": classes,
                      "minimum": result["minimum"], "maximum": result["maximum"],
                      "bounds": result["bounds"], "colors": list(palette_colors(palette, classes)),

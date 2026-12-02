@@ -3,8 +3,11 @@ local ArcGIS Pro 3.5.2 ArcPy runtime (see docs/validation.md), not copied from d
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from arcgis_agent.catalog import TOOLS, approval_details, validate_call
+from arcgis_agent.analysis_tools import _joined_field_mapping, _num, execute_analysis
 from arcgis_agent.gis_tools import require_extension
 
 
@@ -37,6 +40,68 @@ class AnalysisContractTests(unittest.TestCase):
         for bad in ("300 Meters", "0.005"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 validate_call("kernel_density", {"dataset": "pts", "output_name": "kd", "cell_size": bad})
+
+    def test_decimal_format_preserves_values_without_exponent_or_rounding(self):
+        for value, expected in ((0, "0"), (-0.0, "0"), (30, "30"), (0.0005, "0.0005"),
+                                (1e-11, "0.00000000001"), (6e-11, "0.00000000006"),
+                                (1.00000000004, "1.00000000004"), (-1e-11, "-0.00000000001")):
+            with self.subTest(value=value):
+                self.assertEqual(_num(value), expected)
+        for value in (float("nan"), float("inf"), True, "1"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                _num(value)
+
+    def test_join_mapping_requires_new_fields_and_handles_renamed_collisions(self):
+        self.assertEqual(_joined_field_mapping(["label"], ["label"], ["label"]), {})
+        self.assertEqual(_joined_field_mapping(["label"], ["label"], ["label", "label_1"]),
+                         {"label": "label_1"})
+        self.assertEqual(_joined_field_mapping(["value", "value_1"], [], ["value_1", "value_2"]),
+                         {"value_1": "value_1", "value": "value_2"})
+
+    def test_join_does_not_claim_an_existing_field_was_added(self):
+        fields = {name: SimpleNamespace(name=name, type="String") for name in ("id", "label")}
+        arcpy = SimpleNamespace(
+            management=SimpleNamespace(JoinField=lambda *args: None),
+            ListFields=lambda dataset: [fields["id"], fields["label"]],
+        )
+        args = {"dataset": "target", "join_dataset": "remote", "target_field": "id", "join_field": "id",
+                "fields": ["label"], "output_name": "joined"}
+        with patch("arcgis_agent.analysis_tools.check_dataset"), \
+             patch("arcgis_agent.analysis_tools._fields", side_effect=lambda arcpy, dataset, names: fields), \
+             patch("arcgis_agent.analysis_tools._output", return_value="output"), \
+             patch("arcgis_agent.analysis_tools._copy"):
+            with self.assertRaisesRegex(ValueError, "无法确认连接新增列"):
+                execute_analysis("join_table", args, self.root, arcpy)
+
+    def test_join_reports_actual_new_collision_field(self):
+        fields = {name: SimpleNamespace(name=name, type="String") for name in ("id", "label")}
+        snapshots = iter([[fields["id"], fields["label"]],
+                          [fields["id"], fields["label"], SimpleNamespace(name="label_1")]])
+        arcpy = SimpleNamespace(management=SimpleNamespace(JoinField=lambda *args: None),
+                                ListFields=lambda dataset: next(snapshots))
+        args = {"dataset": "target", "join_dataset": "remote", "target_field": "id", "join_field": "id",
+                "fields": ["label"], "output_name": "joined"}
+        with patch("arcgis_agent.analysis_tools.check_dataset"), \
+             patch("arcgis_agent.analysis_tools._fields", side_effect=lambda arcpy, dataset, names: fields), \
+             patch("arcgis_agent.analysis_tools._output", return_value="output"), \
+             patch("arcgis_agent.analysis_tools._copy"), \
+             patch("arcgis_agent.analysis_tools._finish", side_effect=lambda *args, **kwargs: kwargs):
+            result = execute_analysis("join_table", args, self.root, arcpy)
+        self.assertEqual(result["joined_fields"], ["label"])
+        self.assertEqual(result["joined_output_fields"], {"label": "label_1"})
+
+    def test_contour_zero_base_is_passed_through(self):
+        calls = []
+        arcpy = SimpleNamespace(sa=SimpleNamespace(Contour=lambda *args: calls.append(args)))
+        with patch("arcgis_agent.analysis_tools.require_extension"), \
+             patch("arcgis_agent.analysis_tools.check_dataset"), \
+             patch("arcgis_agent.analysis_tools._require_raster"), \
+             patch("arcgis_agent.analysis_tools._output", return_value="output"), \
+             patch("arcgis_agent.analysis_tools._finish", return_value={"output": "output"}):
+            execute_analysis("contour_lines", {"dataset": "dem", "interval": 0.00000000006,
+                                               "base_value": 0, "output_name": "contours"},
+                             self.root, arcpy)
+        self.assertEqual(calls, [("dem", "output", "0.00000000006", "0")])
 
     def test_interpolation_method_and_conditional_arguments(self):
         validate_call("interpolate_surface", {"dataset": "pts", "value_field": "z", "method": "IDW", "cell_size": 30, "output_name": "surf"})

@@ -119,6 +119,21 @@ class SystemPromptContract(unittest.TestCase):
         ))
         self.assertRegex(step, re.compile(r"说明执行计划.*?再开始调用工具", re.S))
 
+    def test_raster_parameters_distinguish_value_and_horizontal_units(self):
+        self._assert_markers(SYSTEM, (
+            "`cell_size` 和 `search_radius` 为水平距离", "`interval` 和 `base_value` 使用栅格值的单位",
+            "`z_factor` 是垂直值换算系数", "`power` 是 IDW 幂指数",
+            "只有确认是高程表面",
+        ))
+
+    def test_cartography_metadata_and_compliance_claims_require_evidence(self):
+        self._assert_markers(SYSTEM, (
+            "未知的内容不要猜测、编造或填写", "显式 `extent` 也不能绕过此要求",
+            "不得仅凭预设版式、色板或导出成功宣称地图符合标准", "`cartography_review`",
+            "不代表符合任何规范",
+        ))
+        self.assertNotIn("湖南省自然资源厅 2026年编制", SYSTEM)
+
     def test_failure_diagnosis_changes_action_and_gathers_missing_facts(self):
         # Prevent returning to identical retries or raw technical-error handoff.
         self._assert_markers(SYSTEM, (

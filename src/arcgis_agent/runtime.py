@@ -193,6 +193,9 @@ class ArcPyRuntime:
                 error = {"type": "WorkerFailure", "message":
                          f"ArcPy worker exited {process.returncode}: {process.stderr[-3000:]}"}
                 hint = hint_for(process.stderr or "")
+                if process.returncode & 0xFFFFFFFF == 0xC0000005:
+                    hint = ("ArcPy worker 遇到原生访问冲突（0xC0000005）；原因尚未确定。"
+                            "请保留日志，并在同一 Pro Python 环境中排查 ArcGIS 运行时及许可。")
                 if hint:
                     error["hint"] = hint
                 return {"ok": False, "error": error}

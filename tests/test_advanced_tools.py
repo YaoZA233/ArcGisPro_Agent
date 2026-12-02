@@ -1,6 +1,7 @@
 """Batch 4: query/selection expansion, structured verification, field calculation,
 exports and raster/hydrology tools. Enums and call forms below were verified against
 the local ArcGIS Pro 3.5.2 ArcPy runtime (see docs/validation.md)."""
+import csv
 import io
 import json
 import unittest
@@ -9,7 +10,8 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 from arcgis_agent.catalog import TOOLS, approval_details, validate_call, validate_expression
-from arcgis_agent.gis_tools import _eval_expression, _expression_tree, _referenced_fields, where_clause
+from arcgis_agent.gis_tools import (_eval_expression, _export_table_csv, _expression_tree,
+                                     _referenced_fields, _verify_dataset, where_clause)
 from arcgis_agent.hints import hint_for
 
 
@@ -17,6 +19,115 @@ def fake_arcpy(field_type="String", length=100):
     field = SimpleNamespace(name="name", type=field_type, length=length, isNullable=True)
     return SimpleNamespace(ListFields=lambda dataset: [field],
                            AddFieldDelimiters=lambda dataset, name: '"' + name + '"')
+
+
+class AtomicCsvExportTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.target = self.root / "out.csv"
+
+    def arcpy(self, rows):
+        class Cursor:
+            def __enter__(self):
+                return iter(rows())
+            def __exit__(self, *args):
+                return False
+        return SimpleNamespace(da=SimpleNamespace(SearchCursor=lambda *args, **kwargs: Cursor()),
+                               GetMessages=lambda: "")
+
+    def export(self, rows):
+        return _export_table_csv(self.arcpy(rows), self.root, "out", "input", ["name", "value"], None)
+
+    def test_success_writes_complete_csv(self):
+        result = self.export(lambda: iter([("学校", 1), ("逗号,换行", None)]))
+        with self.target.open(encoding="utf-8-sig", newline="") as handle:
+            self.assertEqual(list(csv.reader(handle)), [["name", "value"], ["学校", "1"], ["逗号,换行", ""]])
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(list(self.root.iterdir()), [self.target])
+
+    def test_reader_failure_removes_only_temporary_output(self):
+        def rows():
+            yield ("partial", 1)
+            raise RuntimeError("cursor failed")
+        with self.assertRaisesRegex(RuntimeError, "cursor failed"):
+            self.export(rows)
+        self.assertFalse(self.target.exists())
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_concurrent_target_is_not_overwritten_or_deleted(self):
+        def rows():
+            self.target.write_bytes(b"other writer")
+            yield ("new", 1)
+        with self.assertRaisesRegex(ValueError, "禁止覆盖"):
+            self.export(rows)
+        self.assertEqual(self.target.read_bytes(), b"other writer")
+        self.assertEqual(list(self.root.iterdir()), [self.target])
+
+    def test_existing_target_is_refused(self):
+        self.target.write_bytes(b"existing")
+        with self.assertRaisesRegex(ValueError, "overwrite is disabled"):
+            self.export(lambda: iter([]))
+        self.assertEqual(self.target.read_bytes(), b"existing")
+
+
+class VerificationBehaviorTests(unittest.TestCase):
+    def setUp(self):
+        self.arcpy = SimpleNamespace(
+            management=SimpleNamespace(GetCount=lambda dataset: ["3"]),
+            GetMessages=lambda: "",
+        )
+
+    def verify(self, data_type, **arguments):
+        desc = SimpleNamespace(dataType=data_type, spatialReference=SimpleNamespace(factoryCode=4326))
+        return _verify_dataset(self.arcpy, arguments, "dataset", desc)
+
+    def test_unsupported_count_checks_cannot_pass(self):
+        for data_type in ("RasterDataset", "RasterBand", "MosaicDataset", "MosaicLayer",
+                          "ImageServerLayerDataset", "RasterLayer", "Workspace"):
+            with self.subTest(data_type=data_type):
+                result = self.verify(data_type, min_count=0, max_count=10, wkid=4326)
+                self.assertFalse(result["passed"])
+                self.assertEqual({item["check"] for item in result["failures"]}, {"min_count", "max_count"})
+                self.assertTrue(next(item for item in result["checks"] if item["check"] == "wkid")["passed"])
+
+    def test_no_assertions_does_not_count_as_business_verification(self):
+        for data_type in ("FeatureClass", "RasterDataset", "Workspace"):
+            with self.subTest(data_type=data_type):
+                result = self.verify(data_type)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["failures"][0]["check"], "assertions_requested")
+
+    def test_supported_count_checks_remain_usable(self):
+        result = self.verify("FeatureClass", min_count=1, max_count=3)
+        self.assertTrue(result["passed"])
+        result = self.verify("FeatureClass", min_count=4)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["failures"][0]["check"], "min_count")
+
+    def test_extent_check_rejects_missing_nonfinite_or_reversed_bounds(self):
+        box = {"xmin": 0, "ymin": 0, "xmax": 10, "ymax": 10}
+        invalid = (None, (8, 1, 2, 9), (1, 8, 9, 2), (float("nan"), 1, 9, 9),
+                   (None, 1, 9, 9), (float("inf"), 1, 9, 9))
+        for bounds in invalid:
+            with self.subTest(bounds=bounds):
+                extent = None if bounds is None else SimpleNamespace(
+                    XMin=bounds[0], YMin=bounds[1], XMax=bounds[2], YMax=bounds[3])
+                desc = SimpleNamespace(dataType="FeatureClass", extent=extent)
+                result = _verify_dataset(self.arcpy, {"extent_within": box}, "dataset", desc)
+                self.assertFalse(result["passed"])
+                self.assertEqual(result["failures"][0]["check"], "extent_within")
+        for bounds in ((1, 1, 9, 9), (2, 2, 2, 2)):
+            with self.subTest(bounds=bounds):
+                extent = SimpleNamespace(XMin=bounds[0], YMin=bounds[1], XMax=bounds[2], YMax=bounds[3])
+                result = _verify_dataset(self.arcpy, {"extent_within": box}, "dataset",
+                                         SimpleNamespace(dataType="FeatureClass", extent=extent))
+                self.assertTrue(result["passed"])
+
+    def test_contradictory_count_range_rejected(self):
+        with self.assertRaisesRegex(ValueError, "min_count"):
+            validate_call("verify_dataset", {"dataset": "x", "min_count": 3, "max_count": 2})
 
 
 class CompositeFilterTests(unittest.TestCase):

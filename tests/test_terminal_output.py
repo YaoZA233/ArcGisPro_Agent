@@ -1,4 +1,9 @@
 import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
 import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
@@ -46,6 +51,23 @@ class TerminalOutputTests(unittest.TestCase):
         self.assertEqual(result["decision"], "deny")
         self.assertIn("读取数据", output.getvalue())
         self.assertIn("input", output.getvalue())
+
+
+class PowerShellLauncherEncodingTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt" and shutil.which("pwsh"), "requires Windows PowerShell 7")
+    def test_chinese_json_matches_console_encoding(self):
+        launcher = Path(__file__).resolve().parents[1] / "scripts" / "agent.ps1"
+        escaped = str(launcher).replace("'", "''")
+        command = f"[Console]::OutputEncoding = [Text.UTF8Encoding]::new(); & '{escaped}' skills"
+        env = os.environ.copy()
+        env["PYTHONIOENCODING"] = "cp936"
+        process = subprocess.run(["pwsh", "-NoProfile", "-Command", command], env=env,
+                                 capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual(process.returncode, 0, process.stderr)
+        result = json.loads(process.stdout)
+        titles = [item["title"] for item in result["skills"]]
+        self.assertIn("表格坐标点转密度专题图", titles)
+
 
 
 if __name__ == "__main__":

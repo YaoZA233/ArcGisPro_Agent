@@ -11,8 +11,8 @@
 | `hydrology_watershed` | describe → fill → flow_direction → flow_accumulation | Spatial Analyst |
 | `suitability_site_selection` | describe → select_features → buffer → erase → verify_dataset | erase 需 Advanced |
 | `data_quality_check` | describe → read_rows → verify_dataset → summarize_statistics | 核心 |
-| `interpolation_surface_map` | describe → interpolate_surface → contour_lines → hillshade → build_layout → export_layout | Spatial Analyst |
-| `coordinate_unify_overlay` | describe ×2 → project → intersect → verify_dataset | 核心 |
+| `interpolation_surface_map` | describe → interpolate_surface → contour_lines → build_layout → export_layout | Spatial Analyst |
+| `coordinate_unify_overlay` | describe ×2 → 按需 project ×2 → intersect → verify_dataset | 核心 |
 | `csv_points_to_density_map` | import_table_points → describe → kernel_density → build_layout → export_layout | Spatial Analyst |
 | `attribute_edit_delivery` | describe → add_field → calculate_field → verify_dataset → export_table_csv | 核心 |
 

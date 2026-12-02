@@ -6,7 +6,6 @@ and the two invariants the user relies on: build_layout only ever writes inside 
 and export_layout never saves the project it opens.
 """
 import json
-import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -164,14 +163,25 @@ class HelperTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "禁止覆盖"):
                 _target(root, "sheet", "png")
 
-    def test_staged_writes_are_published_by_one_rename(self):
+    def test_staged_publication_never_replaces_a_concurrent_target(self):
         with TemporaryDirectory() as directory:
             target = _reserve(Path(directory) / "sheet.png")
             staged = _staged(target, "deadbeef")
-            self.assertEqual(staged.name, "sheet.deadbeef.png")
-            staged.write_bytes(b"partial")
-            os.replace(staged, target)
-            self.assertEqual(target.read_bytes(), b"partial")
+            staged.write_bytes(b"new")
+            target.write_bytes(b"existing")
+            with self.assertRaisesRegex(ValueError, "禁止覆盖"):
+                cartography._publish(staged, target)
+            self.assertEqual(target.read_bytes(), b"existing")
+            self.assertEqual(staged.read_bytes(), b"new")
+
+    def test_staged_publication_delivers_complete_file(self):
+        with TemporaryDirectory() as directory:
+            target = _reserve(Path(directory) / "sheet.png")
+            staged = _staged(target, "deadbeef")
+            staged.write_bytes(b"complete")
+            cartography._publish(staged, target)
+            self.assertEqual(target.read_bytes(), b"complete")
+            staged.unlink(missing_ok=True)
             self.assertFalse(staged.exists())
 
     def test_table_layers_are_refused_before_any_output(self):
@@ -201,6 +211,30 @@ class HelperTests(unittest.TestCase):
         mixed = [("a", FakeDesc(wkid=4326)), ("b", FakeDesc(wkid=4547))]
         with self.assertRaisesRegex(ValueError, "坐标系不一致"):
             _camera_extent(Arcpy, {}, mixed)
+
+    def test_auto_extent_rejects_invalid_and_degenerate_data_with_actionable_message(self):
+        class Arcpy:
+            Extent = FakeExtent
+
+        for box in ((0, 0, 0, 0), (0, 1, 2, 1)):
+            with self.subTest(box=box), self.assertRaisesRegex(ValueError, "宽度或高度为零"):
+                _camera_extent(Arcpy, {}, [("point", FakeDesc(box=box))])
+        for box in ((float("nan"), 0, 1, 1), (None, 0, 1, 1), (2, 0, 1, 1)):
+            with self.subTest(box=box), self.assertRaisesRegex(ValueError, "范围无效或为空"):
+                _camera_extent(Arcpy, {}, [("empty", FakeDesc(box=box))])
+
+    def test_explicit_extent_handles_missing_data_extent_but_not_mixed_references(self):
+        class Arcpy:
+            Extent = FakeExtent
+
+        requested = {"extent": {"xmin": 1, "ymin": 2, "xmax": 3, "ymax": 4}}
+        missing = FakeDesc()
+        missing.extent = None
+        extent, _, source = _camera_extent(Arcpy, requested, [("empty", missing)])
+        self.assertEqual(extent.bounds, [1, 2, 3, 4])
+        self.assertEqual(source, "requested")
+        with self.assertRaisesRegex(ValueError, "显式 extent 也不能"):
+            _camera_extent(Arcpy, requested, [("a", FakeDesc()), ("b", FakeDesc(wkid=4547))])
 
     def test_requested_extent_is_used_verbatim(self):
         class Arcpy:
@@ -642,6 +676,23 @@ class FlowTests(unittest.TestCase):
         self.assertEqual(camera.set_extents[0].bounds, [108.0, 24.0, 114.0, 30.0])
         self.assertEqual(result["extent_source"], "requested")
 
+    def test_requested_extent_warns_when_all_layer_bounds_are_outside(self):
+        result, _ = self.build(base(extent={"xmin": 108, "ymin": 24, "xmax": 114, "ymax": 30}))
+        self.assertTrue(any("数据外包范围不相交" in note for note in result["cartography_review"]))
+
+    def test_extent_review_distinguishes_overlap_and_unknown_bounds(self):
+        requested = FakeExtent(0, 0, 10, 10)
+        args = {"extent": {"xmin": 0, "ymin": 0, "xmax": 10, "ymax": 10}}
+        inside = FakeDesc(box=(10, 3, 11, 4))  # touching is not definitely disjoint
+        outside = FakeDesc(box=(20, 20, 21, 21))
+        missing = FakeDesc()
+        missing.extent = None
+        self.assertEqual(cartography._requested_extent_notes(args, [("a", inside), ("b", outside)], requested), [])
+        notes = cartography._requested_extent_notes(args, [("a", outside), ("b", missing)], requested)
+        self.assertTrue(any("不相交" in note for note in notes))
+        self.assertTrue(any("无法完整检查" in note for note in notes))
+        self.assertEqual(cartography._requested_extent_notes({}, [("a", outside)], requested), [])
+
     def test_build_failure_leaves_no_half_built_project(self):
         with self.assertRaises(RuntimeError):
             self.build(base(elements=["NORTH_ARROW"]), fail_on="NORTH_ARROW")
@@ -665,6 +716,37 @@ class FlowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "坐标系不一致"):
             cartography._build_layout(Arcpy(self.install), base(), self.root / "run")
         self.assertFalse((self.root / "run" / "cartography" / "hunan_map.aprx").exists())
+
+    def test_failed_build_does_not_delete_concurrently_created_target(self):
+        from unittest.mock import patch
+
+        target = self.root / "run" / "cartography" / "hunan_map.aprx"
+        def fail_after_other_writer(*args, **kwargs):
+            target.write_text("other writer", encoding="utf-8")
+            raise RuntimeError("build failed")
+
+        with patch.object(cartography, "_fill_layout", side_effect=fail_after_other_writer):
+            with self.assertRaisesRegex(RuntimeError, "build failed"):
+                self.build()
+        self.assertEqual(target.read_text(encoding="utf-8"), "other writer")
+        self.assertEqual([p.name for p in target.parent.iterdir()], [target.name])
+
+    def test_export_does_not_replace_concurrently_created_target(self):
+        target = self.root / "run" / "cartography" / "s.png"
+        class RacingLayout(StubLayout):
+            def export(self, export_format):
+                result = super().export(export_format)
+                target.write_bytes(b"other writer")
+                return result
+
+        project = StubProject(str(self.user_aprx))
+        project.layouts.append(RacingLayout("图A"))
+        arcpy = StubArcpy(self.install, project_factory=lambda path: project)
+        with self.assertRaisesRegex(ValueError, "禁止覆盖"):
+            cartography._export_layout(arcpy, {"project": str(self.user_aprx), "output_name": "s",
+                                              "format": "PNG"}, self.root / "run")
+        self.assertEqual(target.read_bytes(), b"other writer")
+        self.assertEqual([p.name for p in target.parent.iterdir()], [target.name])
 
     def test_build_refuses_existing_project_name(self):
         self.build()
@@ -1002,6 +1084,36 @@ class SymbologyWiringTests(unittest.TestCase):
         for _, _, geometry in layout.surrounds:
             points = geometry[1]
             self.assertTrue(all(0.0 <= p[0] <= 297.0 and 0.0 <= p[1] <= 210.0 for p in points))
+
+    def test_side_layout_without_legend_keeps_surrounds_inside_map_frame(self):
+        for style in ("STANDARD", "REPORT", "POSTER"):
+            with self.subTest(style=style):
+                StubProject.instances.clear()
+                result, _ = self.build(base(layout_style=style, elements=["NORTH_ARROW", "SCALE_BAR"],
+                                            output_name="no_legend_" + style.lower()))
+                layout = StubProject.instances[0].layouts[0]
+                frame_points = layout.frames[0][1][1]
+                xmin, xmax = min(p[0] for p in frame_points), max(p[0] for p in frame_points)
+                ymin, ymax = min(p[1] for p in frame_points), max(p[1] for p in frame_points)
+                for _, _, geometry in layout.surrounds:
+                    self.assertTrue(all(xmin <= x <= xmax and ymin <= y <= ymax for x, y in geometry[1]))
+                self.assertTrue(any("遮挡" in note for note in result["cartography_review"]))
+
+    def test_review_includes_scale_and_north_arrow_interpretation(self):
+        result, _ = self.build(base(elements=["NORTH_ARROW", "SCALE_BAR"]))
+        notes = " ".join(result["cartography_review"])
+        self.assertIn("比例尺的单位、数值和适用范围", notes)
+        self.assertIn("北方向类型", notes)
+
+    def test_cartography_review_reports_unverified_elements(self):
+        result, _ = self.build(base(elements=[], title="长" * 120))
+        notes = " ".join(result["cartography_review"])
+        for text in ("数据来源", "图例", "比例尺", "地理坐标系", "审核", "图名较长"):
+            self.assertIn(text, notes)
+
+    def test_subtitle_does_not_suppress_source_verification(self):
+        result, _ = self.build(base(subtitle="普通副标题"))
+        self.assertTrue(any("数据来源" in note and "不验证" in note for note in result["cartography_review"]))
 
     def test_subtitle_parameter_adds_subtitle_element(self):
         result, _ = self.build(base(subtitle="数据来源：自然资源部 | 坐标系：CGCS2000"))

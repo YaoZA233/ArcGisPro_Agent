@@ -1,25 +1,81 @@
 {
   "name": "coordinate_unify_overlay",
   "title": "坐标系统一后叠合分析",
-  "summary": "先核对两个数据的坐标系，把不一致的一方投影到目标坐标系，再做相交/联合叠合并验收结果坐标系。",
-  "when_to_use": "两个图层坐标系不同导致叠合失败，或用户要求统一坐标系后做 intersect/union/clip 时。",
+  "summary": "核对两个矢量数据的坐标系，把两者统一到目标坐标系，再做叠合并验收结果坐标系。",
+  "when_to_use": "两个矢量图层坐标系不同，或用户要求统一坐标系后做 intersect/union/clip 时。",
   "params": [
-    {"name": "dataset_a", "description": "第一个数据集的绝对路径"},
-    {"name": "dataset_b", "description": "第二个数据集的绝对路径"},
-    {"name": "target_wkid", "description": "目标坐标系 WKID，如 4326 或 3857，来自用户要求或 describe 结果"}
+    {
+      "name": "dataset_a",
+      "description": "第一个数据集的绝对路径"
+    },
+    {
+      "name": "dataset_b",
+      "description": "第二个数据集的绝对路径"
+    },
+    {
+      "name": "target_wkid",
+      "description": "目标坐标系 WKID，如 4326 或 3857，来自用户要求或 describe 结果"
+    }
   ],
   "steps": [
-    {"tool": "describe", "arguments": {"dataset": "{{params.dataset_a}}"}, "note": "读取 A 的坐标系 wkid"},
-    {"tool": "describe", "arguments": {"dataset": "{{params.dataset_b}}"}, "note": "读取 B 的坐标系 wkid；若两者已一致且等于目标，可跳过投影步骤"},
-    {"tool": "project", "arguments": {"dataset": "{{params.dataset_a}}", "target_wkid": "{{params.target_wkid}}", "output_name": "a_projected"}, "note": "datum 不同时必须补充 transformation 参数，取值来自 ArcGIS 返回的适用变换；B 不一致时同样单独投影"},
-    {"tool": "intersect", "arguments": {"datasets": ["{{steps.a_projected.output}}", "{{params.dataset_b}}"], "output_name": "overlay"}, "note": "按需求可换 union（要求全为面）或 clip"},
-    {"tool": "verify_dataset", "arguments": {"dataset": "{{steps.overlay.output}}", "wkid": "{{params.target_wkid}}"}, "note": "断言结果坐标系确实是目标坐标系"}
+    {
+      "tool": "describe",
+      "arguments": {
+        "dataset": "{{params.dataset_a}}"
+      },
+      "note": "读取 A 的坐标系 wkid"
+    },
+    {
+      "tool": "describe",
+      "arguments": {
+        "dataset": "{{params.dataset_b}}"
+      },
+      "note": "读取 B 的坐标系 wkid；逐个确认两个输入是否与目标一致"
+    },
+    {
+      "tool": "project",
+      "arguments": {
+        "dataset": "{{params.dataset_a}}",
+        "target_wkid": "{{params.target_wkid}}",
+        "output_name": "a_projected"
+      },
+      "note": "A 不在目标坐标系时投影；已在目标坐标系则可跳过此步，后续使用 A 原路径。跨基准时选择 ArcGIS 返回的适用 transformation"
+    },
+    {
+      "tool": "project",
+      "arguments": {
+        "dataset": "{{params.dataset_b}}",
+        "target_wkid": "{{params.target_wkid}}",
+        "output_name": "b_projected"
+      },
+      "note": "B 不在目标坐标系时投影；已在目标坐标系则可跳过此步，后续使用 B 原路径。跨基准时选择 ArcGIS 返回的适用 transformation"
+    },
+    {
+      "tool": "intersect",
+      "arguments": {
+        "datasets": [
+          "{{steps.a_projected.output}}",
+          "{{steps.b_projected.output}}"
+        ],
+        "output_name": "overlay"
+      },
+      "note": "确认两个输入已统一到目标坐标系；若跳过某次投影，用该输入已核实的原路径替代相应占位符。按需求可换 union（要求全为面）或 clip"
+    },
+    {
+      "tool": "verify_dataset",
+      "arguments": {
+        "dataset": "{{steps.overlay.output}}",
+        "wkid": "{{params.target_wkid}}"
+      },
+      "note": "断言结果坐标系确实是目标坐标系"
+    }
   ],
-  "verification": "verify_dataset 的 wkid 断言通过才算统一成功；报告叠合结果的记录数与输出路径。",
+  "verification": "verify_dataset 的 wkid 断言仅验证输出坐标系；还需核对实际输入、叠合范围、记录数和业务结果，报告结果路径。",
   "pitfalls": [
     "投影与定义投影不同：project 做坐标变换，define_projection 只改元数据标签，用错会破坏数据",
     "跨 datum（如 CGCS2000 转 WGS84）缺少 transformation 会被运行时拒绝",
     "union 要求全部输入为面且坐标系一致",
-    "上一步的真实输出路径必须原样用于下一步，不得编造"
+    "上一步的真实输出路径必须原样用于下一步，不得编造",
+    "目标坐标系须符合业务用途；WKID 检查通过不能证明空间叠合结果正确"
   ]
 }

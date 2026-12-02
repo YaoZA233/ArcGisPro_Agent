@@ -88,10 +88,12 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "doctor":
             python = discover_python(settings.python)
             probe = ArcPyRuntime(python, settings.timeout_seconds).call("environment", {}, settings.workspace)
-            actual = probe.get("data", {}).get("version")
-            compatible = actual == settings.expected_version
-            licensed = probe.get("data", {}).get("product") not in (None, "NotInitialized", "Unavailable")
-            healthy = probe["ok"] and compatible and licensed
+            data = probe.get("data", {}) if probe.get("ok") else {}
+            actual = data.get("version")
+            product = data.get("product")
+            compatible = actual == settings.expected_version if isinstance(actual, str) and actual else None
+            licensed = product not in ("NotInitialized", "Unavailable") if isinstance(product, str) and product else None
+            healthy = bool(probe.get("ok") and compatible is True and licensed is True)
             print_json({"ok": healthy, "python": str(python), "expected_version": settings.expected_version,
                         "version_matches": compatible, "licensed": licensed, "probe": probe})
             return 0 if healthy else 1

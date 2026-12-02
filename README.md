@@ -141,13 +141,13 @@ python -m unittest discover -s tests -v
 | 长期记忆 | `remember` |
 | Pro 面板宿主 | `map_context`、`get_selection`、`export_selection`、`add_to_map`、`set_layer_visibility` |
 
-覆盖范围包括：数据检查、复合属性筛选、按位置选择、邻近分析、泰森多边形、缓冲区、裁剪、相交、融合、投影、空间连接、栅格裁剪、属性与几何副本编辑、受限算术字段计算、结构化数据验收、CSV/GeoJSON/Shapefile 导出、表格与 GPKG/KML 数据接入、插值与密度、分区统计、地形与等高线、重分类与山体阴影、栅格重采样与投影、水文链（填洼 / 流向 / 汇流累积）、叠合与擦除、几何重塑、属性连接、布局出图与图片/PDF 导出、声明式技能包读取，以及 Pro 当前地图读取、添加图层和可见性控制。出图工具 `build_layout` 提供 6 种专业版式预设（`STANDARD`、`MAP_FOCUS`、`BOTTOM_PANEL`、`REPORT`、`POSTER`、`MINIMAL`）与 27 个现代高审美色板（含 Viridis、Magma、Warm、Teal、莫兰迪 Morandi、北欧 Nordic、Natural Earth 现代地形分层设色等），支持副标题 `subtitle` 与完整图廓排版。
+覆盖范围包括：数据检查、复合属性筛选、按位置选择、邻近分析、泰森多边形、缓冲区、裁剪、相交、融合、投影、空间连接、栅格裁剪、属性与几何副本编辑、受限算术字段计算、结构化数据验收、CSV/GeoJSON/Shapefile 导出、表格与 GPKG/KML 数据接入、插值与密度、分区统计、地形与等高线、重分类与山体阴影、栅格重采样与投影、水文链（填洼 / 流向 / 汇流累积）、叠合与擦除、几何重塑、属性连接、布局出图与图片/PDF 导出、声明式技能包读取，以及 Pro 当前地图读取、添加图层和可见性控制。出图工具 `build_layout` 提供 6 种专业版式预设（`STANDARD`、`MAP_FOCUS`、`BOTTOM_PANEL`、`REPORT`、`POSTER`、`MINIMAL`）与 27 个现代高审美色板（含 Viridis、Magma、Warm、Teal、莫兰迪 Morandi、北欧 Nordic、Natural Earth 现代地形分层设色等），支持副标题 `subtitle` 和地图整饰元素。
 
 另内置 **7 个技能包**（水文链、适宜性选址、数据质量检查、插值成图、坐标统一叠合、表格转密度图、副本编辑交付），把已验证工具编排成多步方法模板供模型加载，见 [技能说明](docs/skills.md)。
 
 参数、筛选条件和限制见 [工具说明](docs/tools.md)。`agent.ps1 tools` 返回完整类型化参数 schema。当前只开放上述工具，不等于开放 ArcGIS 全部工具。
 
-`distance` 当前支持正数加 `Meters`、`Kilometers`、`Feet` 或 `Miles`，例如 `500 Meters`；`reshape_geometry` 的 `tolerance` 使用同样的线性写法。分析工具的 `cell_size`、`interval`、`search_radius`、`z_factor` 只填数字，单位随输入数据，地理坐标系须用度值（如 `0.0005`）。`output_name` 为字母开头的 ASCII 字母、数字或下划线，最长 64 字符；由系统分配输出目录，不接受任意输出路径。
+`distance` 当前支持正数加 `Meters`、`Kilometers`、`Feet` 或 `Miles`，例如 `500 Meters`；`reshape_geometry` 的 `tolerance` 使用同样的线性写法。分析参数只填数字：`cell_size`、`search_radius` 按工具所用坐标系的水平单位确定；等值线 `interval`、`base_value` 使用栅格值的单位；`z_factor` 是垂直值换算系数，`power` 是 IDW 幂指数。不要把水平坐标单位套用于所有参数。`output_name` 为字母开头的 ASCII 字母、数字或下划线，最长 64 字符；由系统分配输出目录，不接受任意输出路径。
 
 ## 执行真实 GIS 任务
 
@@ -207,7 +207,7 @@ workspace/runs/<UTC时间_唯一ID>/
 
 接入模型的系统提示词是内置的 [src/arcgis_agent/prompts/system.md](src/arcgis_agent/prompts/system.md)（模型的授权、工具使用、验收与报告规范，单一事实来源），直接编辑该文件即可调整模型行为；契约测试守护关键规则标记，大幅扩写请留意每轮请求的 token 成本。
 
-`ARCGIS_PRO_PYTHON` 可指定 ArcGIS Pro 克隆环境中的 `python.exe`，优先于配置。注册表发现只选择默认环境；使用克隆环境时请显式指定。`doctor` 对照 `expected_version` 检查精确版本；`run` 不额外执行版本探测。
+`ARCGIS_PRO_PYTHON` 可指定 ArcGIS Pro 克隆环境中的 `python.exe`，优先于配置。注册表发现只选择默认环境；使用克隆环境时请显式指定。`doctor` 对照 `expected_version` 检查精确版本；探测失败或缺少结果时，`version_matches` 与 `licensed` 为 `null`（未知），不会误报为版本不匹配或未授权；整体 `ok` 为 `false`。`run` 不额外执行版本探测。
 
 ## 仓库结构
 
@@ -297,3 +297,10 @@ CLI 每次调用启动独立 ArcPy 进程，可靠性优先，但有导入开销
 ## 许可证
 
 [MIT](LICENSE) © 2026 YaoZA233
+
+
+### 制图成果复核
+
+`build_layout` 返回 `cartography_review`，提示复核数据来源和日期、图例和符号、比例尺、投影及重要内容遮挡，并提醒公开发布前核查适用的地图审核和数据许可要求。可使用 `subtitle` 填写已核实的来源、日期与编制信息；不要把缺失信息当作已核实信息。布局生成和导出成功只表示工具执行成功，不能证明符号表达正确、版面清晰或满足特定制图标准；请在 ArcGIS Pro 中检查实际输出，并按地图用途和地区适用要求进行业务复核。
+
+表格点导入时，`x`/`y` 等列名不能确定坐标系，必须显式提供 `wkid`；其他经纬度列未指定时假定 WGS 84（4326），结果用 `wkid_assumed` 标识。请依据数据来源确认实际坐标系、经纬度顺序和位置；仅检查数值范围不能证明坐标正确。

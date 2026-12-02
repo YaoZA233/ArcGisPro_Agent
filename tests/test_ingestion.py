@@ -4,9 +4,11 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from arcgis_agent.catalog import approval_details, validate_call
 from arcgis_agent.hints import hint_for
+from arcgis_agent.gis_tools import _import_table_points, _point_columns, _point_xy
 
 
 class IngestionContractTests(unittest.TestCase):
@@ -51,6 +53,53 @@ class IngestionContractTests(unittest.TestCase):
         self.assertIsNotNone(hint_for("A geographic transformation is required"))
         self.assertIsNone(hint_for("everything completed normally"))
 
+
+class PointImportBehaviorTests(unittest.TestCase):
+    def test_ambiguous_columns_require_known_wkid(self):
+        for columns in (("x", "y"), ("X_COORD", "latitude")):
+            with self.subTest(columns=columns), self.assertRaisesRegex(ValueError, "显式提供 wkid"):
+                _point_columns(list(columns), {})
+        self.assertEqual(_point_columns(["x", "y"], {"wkid": 3857}), ("y", "x"))
+        self.assertEqual(_point_columns(["longitude", "latitude"], {}), ("latitude", "longitude"))
+        with self.assertRaisesRegex(ValueError, "不同的坐标列"):
+            _point_columns(["coord"], {"lat_field": "coord", "lon_field": "coord", "wkid": 4326})
+
+    def test_wgs84_bounds_and_nonfinite_values(self):
+        self.assertEqual(_point_xy(180, -90, 4326), (180, -90))
+        for x, y in ((181, 0), (0, 91), (float("inf"), 0), (None, 1), ("bad", 2)):
+            with self.subTest(x=x, y=y):
+                self.assertIsNone(_point_xy(x, y, 4326))
+        self.assertEqual(_point_xy(300000, 3200000, 3857), (300000, 3200000))
+
+    def test_import_counts_invalid_wgs84_rows_and_reports_assumption(self):
+        rows = [("110", "30"), ("181", "30"), ("110", "91"), ("bad", "30")]
+        inserted = []
+        class Cursor:
+            def __init__(self, source=None):
+                self.source = source
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def __iter__(self):
+                return iter(self.source)
+            def insertRow(self, row):
+                inserted.append(row)
+        arcpy = SimpleNamespace(
+            SpatialReference=lambda wkid: SimpleNamespace(factoryCode=wkid),
+            management=SimpleNamespace(CreateFeatureclass=lambda *a, **kw: None, AddField=lambda *a, **kw: None),
+            da=SimpleNamespace(SearchCursor=lambda *a: Cursor(rows), InsertCursor=lambda *a: Cursor()),
+            GetMessages=lambda: "",
+        )
+        fields = [SimpleNamespace(name=name, type="String", length=20) for name in ("longitude", "latitude")]
+        with patch("arcgis_agent.gis_tools._output", return_value="C:/scratch/results.gdb/points"):
+            result = _import_table_points(arcpy, {"output_name": "points"}, Path("."),
+                                          SimpleNamespace(fields=fields), "input.csv")
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["skipped_rows"], 3)
+        self.assertTrue(result["wkid_assumed"])
+        self.assertEqual(inserted[0][-1], (110.0, 30.0))
+        self.assertIn("不代表坐标正确", result["coordinate_review"])
 
 class WorkerHintTests(unittest.TestCase):
     def setUp(self):

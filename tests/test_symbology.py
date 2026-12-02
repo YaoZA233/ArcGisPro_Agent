@@ -256,6 +256,37 @@ class CollectValuesTests(unittest.TestCase):
         self.assertLessEqual(len(values), 10)
         self.assertEqual(values[0], 0.0)
 
+    def test_sampled_classes_cover_unsampled_extrema(self):
+        rows = [(10.0,), (-100.0,), (20.0,), (999.0,), (30.0,), (40.0,)]
+        stats = {}
+        values, sampled, _ = collect_values(FakeArcpy(rows), "d", "V", cap=3, stats=stats)
+        self.assertTrue(sampled)
+        self.assertEqual(values, [10.0, 20.0, 30.0])
+        for method in ("EQUAL_INTERVAL", "QUANTILE"):
+            result = build_classes(values, 3, method, extrema=stats["extrema"])
+            self.assertEqual((result["minimum"], result["maximum"]), (-100.0, 999.0))
+            self.assertEqual(result["bounds"][-1], 999.0)
+        self.assertAlmostEqual(build_classes(values, 3, "EQUAL_INTERVAL", extrema=stats["extrema"])["bounds"][0], -100 + 1099 / 3)
+
+    def test_nonfinite_values_and_empty_sample_positions(self):
+        rows = [(float("nan"),), (-5.0,), (None,), (12.0,), (float("inf"),), (float("-inf"),)]
+        stats = {}
+        values, sampled, total = collect_values(FakeArcpy(rows), "d", "V", cap=3, stats=stats)
+        self.assertTrue(sampled)
+        self.assertEqual(total, 6)
+        self.assertEqual(values, [-5.0])
+        self.assertEqual(stats["extrema"], (-5.0, 12.0))
+        self.assertEqual(build_classes(values, 3, "QUANTILE", extrema=stats["extrema"])["bounds"][-1], 12.0)
+        values, _, _ = collect_values(FakeArcpy(rows), "d", "V", cap=10)
+        self.assertEqual(values, [-5.0, 12.0])
+
+    def test_all_nonfinite_values_cannot_be_classified(self):
+        stats = {}
+        values, _, _ = collect_values(FakeArcpy([(float("nan"),), (float("inf"),)]), "d", "V", stats=stats)
+        self.assertIsNone(stats["extrema"])
+        with self.assertRaises(ValueError):
+            build_classes(values, 3, "EQUAL_INTERVAL", extrema=stats["extrema"])
+
     def test_default_cap_is_the_documented_one(self):
         fake = FakeArcpy([(1.0,)])
         collect_values(fake, "d", "V")
@@ -911,6 +942,17 @@ class PlanStyleTests(unittest.TestCase):
         self.assertEqual(len(plan["colors"]), 5)
         self.assertFalse(plan["sampled"])
         self.assertEqual(plan["value_count"], 9)
+
+    def test_sampled_plan_uses_full_data_range(self):
+        fake = FakeArcpy([(10.0,), (-100.0,), (20.0,), (30.0,), (999.0,)],
+                         total=VALUE_CAP * 2 + 7)
+        fake.cim = StubCim()
+        for method in ("EQUAL_INTERVAL", "QUANTILE"):
+            plan = plan_style(fake, {"layer": "L", "palette": "BLUES", "field": "VALUE",
+                                     "classes": 3, "method": method}, "L", polygon_desc())
+            self.assertTrue(plan["sampled"])
+            self.assertEqual((plan["minimum"], plan["maximum"]), (-100.0, 999.0))
+            self.assertEqual(plan["bounds"][-1], 999.0)
 
     def test_unique_value_plan_collects_sorted_categories(self):
         fake = FakeArcpy([("林地",), ("水体",), ("耕地",)])

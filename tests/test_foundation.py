@@ -9,6 +9,7 @@ import unittest
 from functools import partial
 from approval_fixtures import fixture_approval
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from arcgis_agent.agent import Action, Agent, PlanPlanner, validate_plan
@@ -529,6 +530,52 @@ class FoundationTests(unittest.TestCase):
         plan.write_text('{"version": 1, "steps": []}', encoding="utf-8")
         with patch("arcgis_agent.cli.print_json"):
             self.assertEqual(main(["run", str(plan), "--mock"]), 2)
+
+
+
+class DoctorDiagnosticTests(unittest.TestCase):
+    def doctor(self, probe):
+        settings = SimpleNamespace(python=Path("pro-python.exe"), timeout_seconds=5,
+                                   workspace=Path("."), expected_version="3.5.2")
+        with patch("arcgis_agent.cli.Settings.load", return_value=settings), \
+             patch("arcgis_agent.cli.discover_python", return_value=settings.python), \
+             patch("arcgis_agent.cli.ArcPyRuntime") as runtime, \
+             patch("arcgis_agent.cli.print_json") as printer:
+            runtime.return_value.call.return_value = probe
+            code = main(["doctor"])
+            return code, printer.call_args.args[0]
+
+    def test_failed_probe_leaves_version_and_license_unknown(self):
+        code, result = self.doctor({"ok": False, "error": {"message": "worker crash"}})
+        self.assertEqual(code, 1)
+        self.assertIs(result["ok"], False)
+        self.assertIsNone(result["version_matches"])
+        self.assertIsNone(result["licensed"])
+
+    def test_missing_individual_probe_fields_stay_unknown(self):
+        code, result = self.doctor({"ok": True, "data": {"version": "3.5.2"}})
+        self.assertEqual(code, 1)
+        self.assertIs(result["version_matches"], True)
+        self.assertIsNone(result["licensed"])
+
+    def test_confirmed_statuses_are_not_conflated_with_unknown(self):
+        for version, product, expected in (("3.5.2", "ArcInfo", (0, True, True)),
+                                           ("3.4", "ArcInfo", (1, False, True)),
+                                           ("3.5.2", "Unavailable", (1, True, False))):
+            with self.subTest(version=version, product=product):
+                code, result = self.doctor({"ok": True, "data": {"version": version, "product": product}})
+                self.assertEqual((code, result["version_matches"], result["licensed"]), expected)
+
+    def test_access_violation_provides_a_non_speculative_hint(self):
+        with tempfile.TemporaryDirectory() as root:
+            for code in (3221225477, -1073741819):
+                with self.subTest(code=code):
+                    process = subprocess.CompletedProcess([], code, "", "[tools] importing arcpy")
+                    with patch("arcgis_agent.runtime.subprocess.run", return_value=process):
+                        result = ArcPyRuntime(Path("python.exe")).call("environment", {}, Path(root))
+                    self.assertFalse(result["ok"])
+                    self.assertIn("0xC0000005", result["error"]["hint"])
+                    self.assertIn("原因尚未确定", result["error"]["hint"])
 
 
 if __name__ == "__main__":
